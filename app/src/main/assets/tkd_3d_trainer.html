@@ -1,0 +1,1500 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Strikers Dojo 3D Trainer</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-user-select: none; user-select: none; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #dbe6f3;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    touch-action: none;
+  }
+  #stage {
+    position: fixed; inset: 0;
+    width: 100%; height: 100%;
+    display: block;
+    touch-action: none;
+  }
+  .hud-top {
+    position: fixed; top: 10px; left: 10px; right: 10px;
+    display: flex; justify-content: space-between; align-items: center;
+    pointer-events: none; z-index: 10;
+  }
+  .pill {
+    padding: 5px 11px; border-radius: 999px;
+    font-size: 10px; font-weight: 800; letter-spacing: 0.9px;
+    color: #fff; background: rgba(11, 21, 40, 0.80);
+    backdrop-filter: blur(6px);
+    text-transform: uppercase;
+    box-shadow: 0 2px 10px rgba(11, 21, 40, 0.2);
+  }
+  .pill.impact { background: rgba(217, 4, 41, 0.94); }
+  .hud-bottom {
+    position: fixed; left: 10px; right: 10px; bottom: 8px;
+    display: flex; flex-direction: column; gap: 6px;
+    pointer-events: none; z-index: 10;
+  }
+  .phase-track {
+    width: 100%; height: 4px; border-radius: 99px;
+    background: rgba(11, 21, 40, 0.28); overflow: hidden;
+  }
+  .phase-fill {
+    height: 100%; width: 0%;
+    background: linear-gradient(90deg, #1d4ed8, #f59e0b, #d90429);
+    border-radius: 99px;
+  }
+  .hint-row {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 10px; font-weight: 700; color: rgba(255,255,255,0.92);
+    text-shadow: 0 1px 4px rgba(0,0,0,0.6);
+  }
+  .cam-hint {
+    background: rgba(11,21,40,0.52); padding: 2px 8px; border-radius: 99px;
+  }
+  #fallback-msg {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    color: #0b1528; font-weight: 700; padding: 20px; text-align: center;
+  }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div id="fallback-msg">3D WebGL unavailable on this device</div>
+<div class="hud-top">
+  <div id="phase-pill" class="pill">GUARD</div>
+  <div id="side-pill" class="pill">3D · RIGHT SIDE</div>
+</div>
+<div class="hud-bottom">
+  <div class="hint-row">
+    <span id="strike-surface-label" class="cam-hint">SURFACE: HEEL</span>
+    <span class="cam-hint">DRAG TO ORBIT · PINCH ZOOM</span>
+  </div>
+  <div class="phase-track"><div id="phase-fill" class="phase-fill"></div></div>
+</div>
+
+<script>
+(function() {
+  "use strict";
+
+  // ---------------------------------------------------------------------------
+  // Global Trainer State (controlled safely via window.setTkdState)
+  // ---------------------------------------------------------------------------
+  const STATE = {
+    technique: "BACK_KICK",
+    side: "RIGHT",
+    beltHex: "#111827",
+    isPlaying: true,
+    cycleDurationMs: 1800,
+    showGuides: true,
+    phaseT: 0.0,
+    camPreset: "3Q",
+    // Orbit camera state
+    az: 0.56,
+    el: 0.18,
+    dist: 3.92,
+    targetAz: 0.56,
+    targetEl: 0.18,
+    targetDist: 3.92,
+    targetY: 0.96,
+    targetX: 0.16,
+  };
+
+  const CAM_PRESETS = {
+    "3Q":    { az: 0.56,  el: 0.18, dist: 3.92 },
+    "SIDE":  { az: 0.0,   el: 0.12, dist: 3.82 },
+    "FRONT": { az: 1.54,  el: 0.14, dist: 3.82 },
+    "BACK":  { az: -1.52, el: 0.18, dist: 4.00 },
+    "TOP":   { az: 0.0,   el: 1.16, dist: 4.50 },
+  };
+
+  const STRIKE_SURFACES = {
+    BACK_KICK: "HEEL",
+    SIDE_KICK: "FOOT BLADE",
+    ROUNDHOUSE_KICK: "INSTEP",
+    FRONT_KICK: "BALL OF FOOT",
+    AXE_KICK: "HEEL DROP",
+    CRESCENT_KICK: "INNER EDGE",
+    STRAIGHT_PUNCH: "KNUCKLES",
+    HOOK_PUNCH: "KNUCKLES",
+    KNIFE_HAND_STRIKE: "KNIFE EDGE",
+    LOW_BLOCK: "FOREARM",
+    HIGH_BLOCK: "FOREARM",
+    MIDDLE_BLOCK: "FOREARM",
+    GUARD_BOUNCE: "LIGHT BOUNCE",
+    SPLIT_STRETCH: "HIP MOBILITY",
+  };
+
+  // ---------------------------------------------------------------------------
+  // Matrix Math Helpers (Column-Major Float32Array[16])
+  // ---------------------------------------------------------------------------
+  function m4Identity() {
+    const m = new Float32Array(16);
+    m[0] = m[5] = m[10] = m[15] = 1;
+    return m;
+  }
+  function m4Mul(a, b, out) {
+    const o = out || new Float32Array(16);
+    const a00=a[0],a01=a[1],a02=a[2],a03=a[3],
+          a10=a[4],a11=a[5],a12=a[6],a13=a[7],
+          a20=a[8],a21=a[9],a22=a[10],a23=a[11],
+          a30=a[12],a31=a[13],a32=a[14],a33=a[15];
+    for (let i = 0; i < 4; i++) {
+      const b0=b[i*4], b1=b[i*4+1], b2=b[i*4+2], b3=b[i*4+3];
+      o[i*4]   = a00*b0 + a10*b1 + a20*b2 + a30*b3;
+      o[i*4+1] = a01*b0 + a11*b1 + a21*b2 + a31*b3;
+      o[i*4+2] = a02*b0 + a12*b1 + a22*b2 + a32*b3;
+      o[i*4+3] = a03*b0 + a13*b1 + a23*b2 + a33*b3;
+    }
+    return o;
+  }
+  function m4Perspective(fovRad, aspect, near, far) {
+    const f = 1.0 / Math.tan(fovRad / 2);
+    const nf = 1 / (near - far);
+    const o = new Float32Array(16);
+    o[0] = f / aspect;
+    o[5] = f;
+    o[10] = (far + near) * nf;
+    o[11] = -1;
+    o[14] = (2 * far * near) * nf;
+    return o;
+  }
+  function m4LookAt(eye, target, up) {
+    let zx = eye[0]-target[0], zy = eye[1]-target[1], zz = eye[2]-target[2];
+    let zl = Math.hypot(zx, zy, zz) || 1; zx/=zl; zy/=zl; zz/=zl;
+    let xx = up[1]*zz - up[2]*zy;
+    let xy = up[2]*zx - up[0]*zz;
+    let xz = up[0]*zy - up[1]*zx;
+    let xl = Math.hypot(xx, xy, xz) || 1; xx/=xl; xy/=xl; xz/=xl;
+    let yx = zy*xz - zz*xy;
+    let yy = zz*xx - zx*xz;
+    let yz = zx*xy - zy*xx;
+    const o = new Float32Array(16);
+    o[0]=xx; o[1]=yx; o[2]=zx; o[3]=0;
+    o[4]=xy; o[5]=yy; o[6]=zy; o[7]=0;
+    o[8]=xz; o[9]=yz; o[10]=zz; o[11]=0;
+    o[12]=-(xx*eye[0]+xy*eye[1]+xz*eye[2]);
+    o[13]=-(yx*eye[0]+yy*eye[1]+yz*eye[2]);
+    o[14]=-(zx*eye[0]+zy*eye[1]+zz*eye[2]);
+    o[15]=1;
+    return o;
+  }
+  function m4TRS(tx, ty, tz, rx, ry, rz, sx, sy, sz) {
+    const cx = Math.cos(rx), srx = Math.sin(rx);
+    const cy = Math.cos(ry), sry = Math.sin(ry);
+    const cz = Math.cos(rz), srz = Math.sin(rz);
+    // R = Ry * Rx * Rz
+    const r00 = cy*cz + sry*srx*srz;
+    const r01 = cz*sry*srx - cy*srz;
+    const r02 = sry*cx;
+    const r10 = cx*srz;
+    const r11 = cx*cz;
+    const r12 = -srx;
+    const r20 = -sry*cz + cy*srx*srz;
+    const r21 = sry*srz + cy*srx*cz;
+    const r22 = cy*cx;
+    const o = new Float32Array(16);
+    o[0] = r00*sx; o[1] = r10*sx; o[2] = r20*sx; o[3] = 0;
+    o[4] = r01*sy; o[5] = r11*sy; o[6] = r21*sy; o[7] = 0;
+    o[8] = r02*sz; o[9] = r12*sz; o[10]= r22*sz; o[11]= 0;
+    o[12]= tx;     o[13]= ty;     o[14]= tz;     o[15]= 1;
+    return o;
+  }
+  function m4TransformPoint(m, p) {
+    return [
+      m[0]*p[0] + m[4]*p[1] + m[8]*p[2] + m[12],
+      m[1]*p[0] + m[5]*p[1] + m[9]*p[2] + m[13],
+      m[2]*p[0] + m[6]*p[1] + m[10]*p[2] + m[14],
+    ];
+  }
+  function hexToRgb(hex) {
+    const clean = (hex || "#111827").replace("#", "");
+    const num = parseInt(clean.length === 6 ? clean : "111827", 16);
+    return [((num >> 16) & 255) / 255, ((num >> 8) & 255) / 255, (num & 255) / 255];
+  }
+
+  // ---------------------------------------------------------------------------
+  // WebGL Setup & Shaders (PBR-inspired Blinn-Phong + Hemisphere + Rim + Fog)
+  // ---------------------------------------------------------------------------
+  const canvas = document.getElementById("stage");
+  const gl = canvas.getContext("webgl", {
+      antialias: true,
+      alpha: false,
+      depth: true,
+      preserveDrawingBuffer: false,
+      powerPreference: "default",
+    })
+    || canvas.getContext("experimental-webgl", { alpha: false, depth: true });
+
+  if (!gl) {
+    document.getElementById("fallback-msg").style.display = "flex";
+    try {
+      if (window.TkdImpactBridge && typeof window.TkdImpactBridge.onWebGlUnavailable === "function") {
+        window.TkdImpactBridge.onWebGlUnavailable();
+      }
+    } catch (_) {}
+    return;
+  }
+
+  let disposed = false;
+  let contextLost = false;
+  let rafId = 0;
+
+  canvas.addEventListener("webglcontextlost", (e) => {
+    e.preventDefault();
+    contextLost = true;
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    try {
+      if (window.TkdImpactBridge && typeof window.TkdImpactBridge.onWebGlUnavailable === "function") {
+        window.TkdImpactBridge.onWebGlUnavailable();
+      }
+    } catch (_) {}
+  }, false);
+
+  canvas.addEventListener("webglcontextrestored", () => {
+    contextLost = false;
+    if (!disposed && !rafId) {
+      lastTime = performance.now();
+      rafId = requestAnimationFrame(frame);
+    }
+  }, false);
+
+  const VS_SRC = `
+    attribute vec3 aPos;
+    attribute vec3 aNorm;
+    uniform mat4 uModel;
+    uniform mat4 uViewProj;
+    varying vec3 vWorldPos;
+    varying vec3 vNormal;
+    void main() {
+      vec4 wp = uModel * vec4(aPos, 1.0);
+      vWorldPos = wp.xyz;
+      vNormal = mat3(uModel[0].xyz, uModel[1].xyz, uModel[2].xyz) * aNorm;
+      gl_Position = uViewProj * wp;
+    }
+  `;
+
+  const FS_SRC = `
+    precision mediump float;
+    uniform vec3 uColor;
+    uniform vec3 uEye;
+    uniform float uShininess;
+    uniform float uSpecStrength;
+    uniform float uEmissive;
+    uniform float uAlpha;
+    uniform float uUnlit;
+    uniform float uRimStrength;
+    varying vec3 vWorldPos;
+    varying vec3 vNormal;
+    void main() {
+      if (uUnlit > 0.5) {
+        gl_FragColor = vec4(uColor, uAlpha);
+        return;
+      }
+      vec3 N = normalize(vNormal);
+      vec3 V = normalize(uEye - vWorldPos);
+
+      // Key studio directional light (warm white)
+      vec3 L1 = normalize(vec3(3.2, 5.2, 3.8));
+      float diff1 = max(dot(N, L1), 0.0);
+      vec3 H1 = normalize(L1 + V);
+      float spec1 = pow(max(dot(N, H1), 0.0), uShininess) * uSpecStrength;
+
+      // Cool rim / fill light
+      vec3 L2 = normalize(vec3(-3.0, 2.4, -2.8));
+      float diff2 = max(dot(N, L2), 0.0);
+
+      // Hemisphere ambient (bright studio sky + blue mat bounce)
+      float hemi = N.y * 0.5 + 0.5;
+      vec3 amb = mix(vec3(0.28, 0.36, 0.52), vec3(0.84, 0.89, 0.96), hemi) * 0.56;
+
+      // Fresnel rim light for crisp 3D athletic silhouette
+      float rim = pow(1.0 - max(dot(N, V), 0.0), 2.8) * uRimStrength;
+      vec3 rimCol = vec3(0.75, 0.88, 1.0) * rim;
+
+      vec3 col = uColor * (amb + diff1 * vec3(0.82, 0.80, 0.77) + diff2 * vec3(0.26, 0.36, 0.52))
+               + vec3(1.0, 0.98, 0.95) * spec1
+               + rimCol
+               + uColor * uEmissive;
+
+      // Subtle atmospheric distance fog blending into cyclorama backdrop
+      float d = length(uEye - vWorldPos);
+      float fog = clamp((d - 6.8) / 8.0, 0.0, 1.0);
+      col = mix(col, vec3(0.86, 0.90, 0.96), fog * 0.65);
+
+      gl_FragColor = vec4(col, uAlpha);
+    }
+  `;
+
+  function compileShader(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      console.error(gl.getShaderInfoLog(s));
+    }
+    return s;
+  }
+
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compileShader(gl.VERTEX_SHADER, VS_SRC));
+  gl.attachShader(prog, compileShader(gl.FRAGMENT_SHADER, FS_SRC));
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+
+  const LOC = {
+    aPos: gl.getAttribLocation(prog, "aPos"),
+    aNorm: gl.getAttribLocation(prog, "aNorm"),
+    uModel: gl.getUniformLocation(prog, "uModel"),
+    uViewProj: gl.getUniformLocation(prog, "uViewProj"),
+    uColor: gl.getUniformLocation(prog, "uColor"),
+    uEye: gl.getUniformLocation(prog, "uEye"),
+    uShininess: gl.getUniformLocation(prog, "uShininess"),
+    uSpecStrength: gl.getUniformLocation(prog, "uSpecStrength"),
+    uEmissive: gl.getUniformLocation(prog, "uEmissive"),
+    uAlpha: gl.getUniformLocation(prog, "uAlpha"),
+    uUnlit: gl.getUniformLocation(prog, "uUnlit"),
+    uRimStrength: gl.getUniformLocation(prog, "uRimStrength"),
+  };
+
+  gl.enableVertexAttribArray(LOC.aPos);
+  gl.enableVertexAttribArray(LOC.aNorm);
+
+  // ---------------------------------------------------------------------------
+  // Procedural High-Detail 3D Geometry Primitives
+  // ---------------------------------------------------------------------------
+  function createMesh(posArr, normArr, idxArr) {
+    const posBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(posArr), gl.STATIC_DRAW);
+
+    const normBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(normArr), gl.STATIC_DRAW);
+
+    const idxBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idxArr), gl.STATIC_DRAW);
+
+    return { posBuf, normBuf, idxBuf, count: idxArr.length };
+  }
+
+  function makeSphere(lat, lon) {
+    const p = [], n = [], idx = [];
+    for (let y = 0; y <= lat; y++) {
+      const v = y / lat, phi = v * Math.PI;
+      for (let x = 0; x <= lon; x++) {
+        const u = x / lon, theta = u * Math.PI * 2;
+        const nx = Math.cos(theta) * Math.sin(phi);
+        const ny = Math.cos(phi);
+        const nz = Math.sin(theta) * Math.sin(phi);
+        p.push(nx, ny, nz);
+        n.push(nx, ny, nz);
+      }
+    }
+    for (let y = 0; y < lat; y++) {
+      for (let x = 0; x < lon; x++) {
+        const a = y*(lon+1)+x, b = a+lon+1;
+        idx.push(a, b, a+1, b, b+1, a+1);
+      }
+    }
+    return createMesh(p, n, idx);
+  }
+
+  // Tapered cylinder aligned along Y from y=0 (radius rBot) to y=1 (radius rTop)
+  function makeTaperedCyl(rBot, rTop, segs) {
+    const p = [], n = [], idx = [];
+    const slope = (rBot - rTop);
+    const nLen = Math.hypot(1, slope);
+    const nyConst = slope / nLen, nrConst = 1 / nLen;
+
+    for (let i = 0; i <= segs; i++) {
+      const theta = (i / segs) * Math.PI * 2;
+      const c = Math.cos(theta), s = Math.sin(theta);
+      p.push(c*rBot, 0, s*rBot); n.push(c*nrConst, nyConst, s*nrConst);
+      p.push(c*rTop, 1, s*rTop); n.push(c*nrConst, nyConst, s*nrConst);
+    }
+    for (let i = 0; i < segs; i++) {
+      const a = i*2;
+      idx.push(a, a+1, a+2, a+1, a+3, a+2);
+    }
+    // Bottom cap
+    const bc = p.length / 3;
+    p.push(0, 0, 0); n.push(0, -1, 0);
+    for (let i = 0; i <= segs; i++) {
+      const theta = (i / segs) * Math.PI * 2;
+      p.push(Math.cos(theta)*rBot, 0, Math.sin(theta)*rBot); n.push(0, -1, 0);
+    }
+    for (let i = 0; i < segs; i++) idx.push(bc, bc+i+1, bc+i+2);
+
+    // Top cap
+    const tc = p.length / 3;
+    p.push(0, 1, 0); n.push(0, 1, 0);
+    for (let i = 0; i <= segs; i++) {
+      const theta = (i / segs) * Math.PI * 2;
+      p.push(Math.cos(theta)*rTop, 1, Math.sin(theta)*rTop); n.push(0, 1, 0);
+    }
+    for (let i = 0; i < segs; i++) idx.push(tc, tc+i+2, tc+i+1);
+
+    return createMesh(p, n, idx);
+  }
+
+  function makeRoundedBox() {
+    const s = 0.5;
+    const faces = [
+      { n:[0,0,1],  v:[[-s,-s,s],[s,-s,s],[s,s,s],[-s,s,s]] },
+      { n:[0,0,-1], v:[[s,-s,-s],[-s,-s,-s],[-s,s,-s],[s,s,-s]] },
+      { n:[1,0,0],  v:[[s,-s,s],[s,-s,-s],[s,s,-s],[s,s,s]] },
+      { n:[-1,0,0], v:[[-s,-s,-s],[-s,-s,s],[-s,s,s],[-s,s,-s]] },
+      { n:[0,1,0],  v:[[-s,s,s],[s,s,s],[s,s,-s],[-s,s,-s]] },
+      { n:[0,-1,0], v:[[-s,-s,-s],[s,-s,-s],[s,-s,s],[-s,-s,s]] },
+    ];
+    const p = [], n = [], idx = [];
+    faces.forEach((f, fi) => {
+      const b = fi * 4;
+      f.v.forEach(pt => { p.push(pt[0], pt[1], pt[2]); n.push(f.n[0], f.n[1], f.n[2]); });
+      idx.push(b, b+1, b+2, b, b+2, b+3);
+    });
+    return createMesh(p, n, idx);
+  }
+
+  function makeTorus(R, r, majorSeg, minorSeg) {
+    const p = [], n = [], idx = [];
+    for (let i = 0; i <= majorSeg; i++) {
+      const u = (i / majorSeg) * Math.PI * 2;
+      const cu = Math.cos(u), su = Math.sin(u);
+      for (let j = 0; j <= minorSeg; j++) {
+        const v = (j / minorSeg) * Math.PI * 2;
+        const cv = Math.cos(v), sv = Math.sin(v);
+        const x = (R + r*cv) * cu;
+        const y = r * sv;
+        const z = (R + r*cv) * su;
+        p.push(x, y, z);
+        n.push(cv*cu, sv, cv*su);
+      }
+    }
+    for (let i = 0; i < majorSeg; i++) {
+      for (let j = 0; j < minorSeg; j++) {
+        const a = i*(minorSeg+1)+j, b = a+minorSeg+1;
+        idx.push(a, b, a+1, b, b+1, a+1);
+      }
+    }
+    return createMesh(p, n, idx);
+  }
+
+  function makeDisc(segs) {
+    const p = [0,0,0], n = [0,1,0], idx = [];
+    for (let i = 0; i <= segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      p.push(Math.cos(a), 0, Math.sin(a));
+      n.push(0, 1, 0);
+    }
+    for (let i = 0; i < segs; i++) idx.push(0, i+2, i+1);
+    return createMesh(p, n, idx);
+  }
+
+  const MESH = {
+    sphere: makeSphere(14, 18),
+    cylThigh: makeTaperedCyl(0.088, 0.118, 16), // bottom narrow (knee) -> top wide (hip)
+    cylShin: makeTaperedCyl(0.072, 0.082, 16),  // crisp wide Taekwondo dobok cuff
+    cylUpperArm: makeTaperedCyl(0.056, 0.068, 14),
+    cylForearm: makeTaperedCyl(0.048, 0.056, 14),
+    cylTorso: makeTaperedCyl(0.76, 1.0, 20),
+    cylSkirt: makeTaperedCyl(1.16, 0.88, 20),
+    cylStd: makeTaperedCyl(1.0, 1.0, 16),
+    box: makeRoundedBox(),
+    torusRing: makeTorus(1.0, 0.045, 36, 10),
+    torusBelt: makeTorus(1.0, 0.16, 28, 10),
+    disc: makeDisc(32),
+    octagon: makeDisc(8),
+  };
+
+  function drawMesh(mesh, modelMat, color, opts) {
+    const o = opts || {};
+    gl.bindBuffer(gl.ARRAY_BUFFER, mesh.posBuf);
+    gl.vertexAttribPointer(LOC.aPos, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, mesh.normBuf);
+    gl.vertexAttribPointer(LOC.aNorm, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.idxBuf);
+
+    gl.uniformMatrix4fv(LOC.uModel, false, modelMat);
+    gl.uniform3f(LOC.uColor, color[0], color[1], color[2]);
+    gl.uniform1f(LOC.uShininess, o.shininess !== undefined ? o.shininess : 28.0);
+    gl.uniform1f(LOC.uSpecStrength, o.spec !== undefined ? o.spec : 0.22);
+    gl.uniform1f(LOC.uEmissive, o.emissive !== undefined ? o.emissive : 0.0);
+    gl.uniform1f(LOC.uAlpha, o.alpha !== undefined ? o.alpha : 1.0);
+    gl.uniform1f(LOC.uUnlit, o.unlit ? 1.0 : 0.0);
+    gl.uniform1f(LOC.uRimStrength, o.rim !== undefined ? o.rim : 0.22);
+
+    gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
+  }
+
+  // Draw a smooth limb segment between two 3D points or local downward cylinder
+  function drawSegmentFromLocal(parentMat, x, y, z, rx, ry, rz, len, sx, sz, mesh, color, opts) {
+    const joint = m4Mul(parentMat, m4TRS(x, y, z, rx, ry, rz, 1, 1, 1));
+    // Cylinder extends y=0..1, so hang downward by translating -len
+    const cylMat = m4Mul(joint, m4TRS(0, -len, 0, 0, 0, 0, sx, len, sz));
+    drawMesh(mesh, cylMat, color, opts);
+    return m4Mul(joint, m4TRS(0, -len, 0, 0, 0, 0, 1, 1, 1));
+  }
+
+  // ---------------------------------------------------------------------------
+  // True 3D Biomechanical Pose Definitions (Athlete faces +X, Right=+Z, Left=-Z)
+  // rotX: -X swings toward +Z (Right outward), +X swings toward -Z (Left outward)
+  // rotY: +Y turns left (CCW), -Y turns right (CW)
+  // rotZ: +Z swings downward limb forward (+X); -Z swings torso forward (+X)
+  // ---------------------------------------------------------------------------
+  function defaultPose() {
+    return {
+      hipX: 0, hipY: 0.90, hipZ: 0,
+      rootRx: 0, rootRy: -0.45, rootRz: 0, // classic angled fighting guard
+      torsoRx: 0, torsoRy: 0.14, torsoRz: -0.06,
+      headRx: 0, headRy: 0.30, headRz: 0.02,
+      // Right leg (rear in default right-side guard)
+      rLegRx: -0.08, rLegRy: 0, rLegRz: -0.26,
+      rKneeRx: 0, rKneeRy: 0, rKneeRz: -0.34,
+      rFootRx: 0, rFootRy: 0, rFootRz: 0.45,
+      // Left leg (lead in default guard)
+      lLegRx: 0.08, lLegRy: 0, lLegRz: 0.34,
+      lKneeRx: 0, lKneeRy: 0, lKneeRz: -0.18,
+      lFootRx: 0, lFootRy: 0, lFootRz: -0.15,
+      // Right arm (rear guard)
+      rArmRx: -0.28, rArmRy: 0, rArmRz: 0.28,
+      rElbowRx: 0, rElbowRy: 0, rElbowRz: 1.72,
+      // Left arm (lead guard)
+      lArmRx: 0.26, lArmRy: 0, lArmRz: 0.72,
+      lElbowRx: 0, lElbowRy: 0, lElbowRz: 1.56,
+      beltSwingX: 0.15, beltSwingZ: 0.15,
+      knifeHand: false,
+      impact: 0,
+      phase: "GUARD",
+      strikeBone: "rFoot",
+      padOffset: [1.02, 0.98, 0.02],
+      padTiltZ: 0.0,
+    };
+  }
+
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function smoothStep(t) { return t * t * (3 - 2 * t); }
+
+  function lerpPose(a, b, t) {
+    const e = smoothStep(t);
+    const out = {};
+    for (const k in a) {
+      if (typeof a[k] === "number") out[k] = lerp(a[k], b[k], e);
+      else if (Array.isArray(a[k])) out[k] = [lerp(a[k][0], b[k][0], e), lerp(a[k][1], b[k][1], e), lerp(a[k][2], b[k][2], e)];
+      else out[k] = e < 0.5 ? a[k] : b[k];
+    }
+    return out;
+  }
+
+  function sampleKeyframes(frames, t) {
+    const c = Math.max(0, Math.min(0.9999, t));
+    const s = c * (frames.length - 1);
+    const i = Math.floor(s);
+    return lerpPose(frames[i], frames[i + 1], s - i);
+  }
+
+  function poseForTechnique(tech, t) {
+    const g = defaultPose();
+    const copy = (o) => Object.assign({}, g, o);
+
+    switch (tech) {
+      case "BACK_KICK": {
+        // Real Dwi Chagi: Turn back to target, spot over right shoulder, drive heel straight back!
+        const pivot = copy({
+          hipY: 0.89,
+          rootRy: -2.05, torsoRy: 0.18, torsoRz: -0.18,
+          headRy: 1.05, headRz: 0.04,
+          lLegRz: 0.12, lKneeRz: -0.18, lFootRy: 0.25,
+          rLegRz: -0.35, rKneeRz: -1.10,
+          rArmRx: -0.35, rArmRz: 0.40, rElbowRz: 1.65,
+          lArmRx: 0.35, lArmRz: 0.65, lElbowRz: 1.75,
+          beltSwingZ: 0.55,
+          phase: "PIVOT & SPOT",
+          strikeBone: "rFoot",
+        });
+        const chamber = copy({
+          hipX: -0.05, hipY: 0.90,
+          rootRy: -2.92, torsoRy: 0.12, torsoRz: -0.58,
+          headRy: 1.32, headRz: 0.16,
+          lLegRz: 0.52, lKneeRz: -0.12, lFootRz: -0.36, // planted support leg angled cleanly
+          rLegRz: 0.26, rKneeRz: -2.05, rFootRz: 0.85,  // tight chamber tucked under hip!
+          rArmRx: -0.42, rArmRz: 0.72, rElbowRz: 1.85,
+          lArmRx: 0.44, lArmRz: 0.82, lElbowRz: 1.65,
+          beltSwingZ: 0.88,
+          phase: "CHAMBER",
+          strikeBone: "rFoot",
+        });
+        const strike = copy({
+          hipX: -0.08, hipY: 0.90,
+          rootRy: -3.05, torsoRy: 0.10, torsoRz: -0.84,
+          headRy: 1.38, headRz: 0.24,
+          lLegRz: 0.72, lKneeRz: -0.06, lFootRz: -0.62, // rock-solid standing leg
+          rLegRx: -0.04, rLegRy: 0.0, rLegRz: -1.86,    // rear heel drives straight BACK into pad (+X)!
+          rKneeRz: -0.04, rFootRz: 0.55,
+          rArmRx: -0.55, rArmRz: 0.95, rElbowRz: 1.85,
+          lArmRx: 0.35, lArmRz: 0.65, lElbowRz: 1.35,
+          beltSwingZ: 1.15,
+          impact: 1.0,
+          phase: "HEEL THRUST!",
+          strikeBone: "rFoot",
+        });
+        return sampleKeyframes([g, pivot, chamber, strike, chamber, copy({ phase: "RETRACT", rootRy: -1.6 }), g], t);
+      }
+
+      case "SIDE_KICK": {
+        // Real Yeop Chagi: Standing foot pivots 180°, hip stacks vertically, blade/heel drives out!
+        const pivot = copy({
+          hipY: 0.91, rootRy: -1.35, torsoRz: -0.35, headRy: 1.25,
+          lLegRz: 0.32, lKneeRz: -0.10, lFootRz: -0.22,
+          rLegRx: -0.85, rLegRz: 0.25, rKneeRz: -1.55,
+          rArmRx: -0.45, rArmRz: 0.62, rElbowRz: 1.72,
+          lArmRx: 0.38, lArmRz: 0.92, lElbowRz: 1.65,
+          beltSwingZ: 0.65,
+          phase: "CHAMBER SIDE",
+          strikeBone: "rFoot",
+          padOffset: [1.08, 1.06, 0.0],
+        });
+        const strike = copy({
+          hipX: -0.06, hipY: 0.91,
+          rootRx: -0.06, rootRy: -1.52, torsoRx: 0.58, torsoRy: 0.08, torsoRz: -0.62,
+          headRx: -0.24, headRy: 1.38, headRz: 0.10,
+          lLegRx: -0.35, lLegRz: 0.56, lKneeRz: -0.04, lFootRz: -0.52,
+          rLegRx: -1.78, rLegRy: 0.12, rLegRz: 0.06, // full horizontal side blade kick along +X!
+          rKneeRz: -0.02, rFootRy: 0.35, rFootRz: 0.25,
+          rArmRx: -0.35, rArmRz: 0.85, rElbowRz: 1.85,
+          lArmRx: 0.32, lArmRz: 0.92, lElbowRz: 1.55,
+          beltSwingZ: 1.05,
+          impact: 1.0,
+          phase: "BLADE KICK!",
+          strikeBone: "rFoot",
+          padOffset: [1.08, 1.06, 0.0],
+        });
+        return sampleKeyframes([g, pivot, strike, pivot, g], t);
+      }
+
+      case "ROUNDHOUSE_KICK": {
+        // Real Dollyo Chagi: Pivot hip over 90°, knee snaps forward-across with instep whip!
+        const pivot = copy({
+          hipY: 0.92, rootRy: -1.10, torsoRx: 0.22, torsoRz: -0.22, headRy: 0.95,
+          lLegRx: -0.15, lLegRz: 0.20, lKneeRz: -0.10,
+          rLegRx: -1.18, rLegRz: 0.42, rKneeRz: -1.55,
+          rArmRx: -0.55, rArmRz: 0.32, rElbowRz: 1.65,
+          lArmRx: 0.35, lArmRz: 0.85, lElbowRz: 1.65,
+          beltSwingZ: 0.72,
+          phase: "HIP TURN",
+          strikeBone: "rFoot",
+          padOffset: [0.98, 1.02, -0.06],
+        });
+        const snap = copy({
+          hipX: 0.02, hipY: 0.93,
+          rootRy: -1.38, torsoRx: 0.46, torsoRy: 0.14, torsoRz: -0.45,
+          headRx: -0.18, headRy: 1.24,
+          lLegRx: -0.22, lLegRz: 0.44, lKneeRz: -0.04,
+          rLegRx: -1.72, rLegRy: -0.22, rLegRz: 0.36, // whipping straight across into pad
+          rKneeRz: 0.0, rFootRz: -0.58, // pointed instep!
+          rArmRx: -0.62, rArmRz: 0.18, rElbowRz: 1.45,
+          lArmRx: 0.42, lArmRz: 0.75, lElbowRz: 1.72,
+          beltSwingZ: 1.20,
+          impact: 1.0,
+          phase: "WHIP SNAP!",
+          strikeBone: "rFoot",
+          padOffset: [0.98, 1.02, -0.06],
+        });
+        return sampleKeyframes([g, pivot, snap, pivot, g], t);
+      }
+
+      case "FRONT_KICK": {
+        // Real Ap Chagi: High knee chamber, explosive ball-of-foot forward snap!
+        const chamber = copy({
+          hipY: 0.92, rootRy: -0.18, torsoRz: 0.08, headRy: 0.16,
+          lLegRz: 0.08, lKneeRz: -0.12,
+          rLegRz: 1.68, rKneeRz: -1.92, rFootRz: -0.35,
+          rArmRz: 0.55, rElbowRz: 1.80, lArmRz: 0.72, lElbowRz: 1.72,
+          beltSwingZ: 0.45,
+          phase: "KNEE LIFT",
+          strikeBone: "rFoot",
+          padOffset: [0.96, 1.02, 0.10],
+        });
+        const snap = copy({
+          hipX: 0.04, hipY: 0.92, rootRy: -0.14, torsoRz: 0.32, headRy: 0.14,
+          lLegRz: -0.14, lKneeRz: -0.04,
+          rLegRz: 1.74, rKneeRz: -0.02, rFootRz: -0.45,
+          rArmRz: 0.40, rElbowRz: 1.78, lArmRz: 0.68, lElbowRz: 1.65,
+          beltSwingZ: 0.85,
+          impact: 1.0,
+          phase: "SNAP!",
+          strikeBone: "rFoot",
+          padOffset: [0.96, 1.02, 0.10],
+        });
+        return sampleKeyframes([g, chamber, snap, chamber, g], t);
+      }
+
+      case "AXE_KICK": {
+        // Real Naeryo Chagi: High vertical arc straight past head height, then heel drop!
+        const rise = copy({
+          hipY: 0.92, rootRy: -0.30, torsoRz: 0.46, headRy: 0.25,
+          lLegRz: -0.25, lKneeRz: -0.04,
+          rLegRz: 2.52, rKneeRz: -0.02, rFootRz: 0.15, // super high kick!
+          rArmRz: 0.28, rElbowRz: 1.45, lArmRz: 0.75, lElbowRz: 1.65,
+          beltSwingZ: 0.75,
+          phase: "RISE HIGH",
+          strikeBone: "rFoot",
+          padOffset: [0.84, 0.86, 0.10],
+        });
+        const drop = copy({
+          hipY: 0.88, rootRy: -0.22, torsoRz: -0.18, headRy: 0.20,
+          lLegRz: 0.12, lKneeRz: -0.12,
+          rLegRz: 1.15, rKneeRz: -0.04, rFootRz: 0.35,
+          beltSwingZ: 1.05,
+          impact: 1.0,
+          phase: "HEEL DROP!",
+          strikeBone: "rFoot",
+          padOffset: [0.84, 0.86, 0.10],
+        });
+        return sampleKeyframes([g, rise, drop, g], t);
+      }
+
+      case "CRESCENT_KICK": {
+        const swingIn = copy({
+          hipY: 0.92, rootRy: -0.42, torsoRz: 0.24, headRy: 0.35,
+          lLegRz: -0.10, lKneeRz: -0.05,
+          rLegRx: -0.92, rLegRz: 1.42, rKneeRz: -0.04,
+          beltSwingZ: 0.70,
+          phase: "SWING OUT",
+          strikeBone: "rFoot",
+          padOffset: [0.86, 1.18, -0.02],
+        });
+        const sweep = copy({
+          hipY: 0.93, rootRy: -0.22, torsoRz: 0.34, headRy: 0.22,
+          lLegRz: -0.18, lKneeRz: -0.04,
+          rLegRx: 0.38, rLegRz: 2.02, rKneeRz: -0.04,
+          beltSwingZ: 1.10,
+          impact: 1.0,
+          phase: "ARC SWEEP!",
+          strikeBone: "rFoot",
+          padOffset: [0.86, 1.18, -0.02],
+        });
+        return sampleKeyframes([g, swingIn, sweep, g], t);
+      }
+
+      case "STRAIGHT_PUNCH": {
+        const punch = copy({
+          hipX: 0.08, hipY: 0.86,
+          rootRy: -0.16, torsoRy: 0.38, torsoRz: -0.14, headRy: -0.20,
+          lLegRz: 0.42, lKneeRz: -0.22, rLegRz: -0.44, rKneeRz: -0.16,
+          rArmRx: 0, rArmRz: 1.58, rElbowRz: 0.04,
+          lArmRx: 0.22, lArmRz: -0.35, lElbowRz: 1.92,
+          beltSwingZ: 0.45,
+          impact: 1.0,
+          phase: "JIREUGI!",
+          strikeBone: "rHand",
+          padOffset: [0.92, 1.24, 0.14],
+        });
+        return sampleKeyframes([g, copy({ phase: "LOAD", torsoRy: -0.22 }), punch, g], t);
+      }
+
+      case "HOOK_PUNCH": {
+        const wind = copy({
+          hipY: 0.86, rootRy: -0.62, torsoRy: -0.32, headRy: 0.88,
+          rArmRx: -0.58, rArmRz: 1.18, rElbowRz: 1.52,
+          phase: "WIND UP",
+          strikeBone: "rHand",
+          padOffset: [0.82, 1.26, 0.0],
+        });
+        const hook = copy({
+          hipX: 0.06, hipY: 0.86, rootRy: -0.12, torsoRy: 0.56, headRy: -0.38,
+          rArmRx: -0.28, rArmRz: 1.62, rElbowRz: 1.38,
+          lArmRx: 0.28, lArmRz: 0.55, lElbowRz: 1.85,
+          beltSwingZ: 0.72,
+          impact: 1.0,
+          phase: "HOOK!",
+          strikeBone: "rHand",
+          padOffset: [0.82, 1.26, 0.0],
+        });
+        return sampleKeyframes([g, wind, hook, g], t);
+      }
+
+      case "KNIFE_HAND_STRIKE": {
+        const load = copy({
+          rootRy: -0.48, torsoRy: -0.25, headRy: 0.65,
+          rArmRx: -0.68, rArmRz: 1.82, rElbowRz: 1.38,
+          knifeHand: true,
+          phase: "DRAW BACK",
+          strikeBone: "rHand",
+          padOffset: [0.88, 1.28, 0.04],
+        });
+        const strike = copy({
+          hipX: 0.06, hipY: 0.86, rootRy: -0.18, torsoRy: 0.42, torsoRz: -0.10, headRy: -0.20,
+          rArmRx: -0.10, rArmRz: 1.54, rElbowRz: 0.16,
+          lArmRx: 0.24, lArmRz: -0.32, lElbowRz: 1.92,
+          knifeHand: true,
+          beltSwingZ: 0.68,
+          impact: 1.0,
+          phase: "SONNAL!",
+          strikeBone: "rHand",
+          padOffset: [0.88, 1.28, 0.04],
+        });
+        return sampleKeyframes([g, load, strike, g], t);
+      }
+
+      case "LOW_BLOCK": {
+        const load = copy({
+          hipY: 0.86, rArmRx: 0.45, rArmRz: 1.82, rElbowRz: 1.65,
+          phase: "CHAMBER",
+          strikeBone: "rHand",
+          padOffset: [0.74, 0.78, 0.14],
+        });
+        const blk = copy({
+          hipX: 0.06, hipY: 0.84, torsoRy: 0.24, torsoRz: -0.10,
+          lLegRz: 0.46, lKneeRz: -0.28, rLegRz: -0.46, rKneeRz: -0.12,
+          rArmRx: -0.15, rArmRz: 0.56, rElbowRz: 0.18,
+          lArmRx: 0.24, lArmRz: -0.38, lElbowRz: 1.96,
+          impact: 0.85,
+          phase: "LOW BLOCK!",
+          strikeBone: "rHand",
+          padOffset: [0.74, 0.78, 0.14],
+        });
+        return sampleKeyframes([g, load, blk, g], t);
+      }
+
+      case "HIGH_BLOCK": {
+        const load = copy({
+          hipY: 0.86, rArmRx: -0.18, rArmRz: 0.42, rElbowRz: 1.80,
+          phase: "CHAMBER",
+          strikeBone: "rHand",
+          padOffset: [0.58, 1.68, 0.10],
+        });
+        const blk = copy({
+          hipX: 0.05, hipY: 0.85, torsoRy: 0.18, torsoRz: -0.04,
+          rArmRx: -0.25, rArmRz: 2.38, rElbowRz: 0.92,
+          lArmRx: 0.24, lArmRz: -0.38, lElbowRz: 1.96,
+          impact: 0.85,
+          phase: "HIGH BLOCK!",
+          strikeBone: "rHand",
+          padOffset: [0.58, 1.68, 0.10],
+        });
+        return sampleKeyframes([g, load, blk, g], t);
+      }
+
+      case "MIDDLE_BLOCK": {
+        const load = copy({
+          hipY: 0.86, rArmRx: -0.82, rArmRz: 0.85, rElbowRz: 1.55,
+          phase: "LOAD",
+          strikeBone: "rHand",
+          padOffset: [0.76, 1.24, 0.12],
+        });
+        const blk = copy({
+          hipX: 0.06, hipY: 0.85, torsoRy: 0.24, torsoRz: -0.06,
+          rArmRx: -0.08, rArmRz: 1.05, rElbowRz: 1.48,
+          lArmRx: 0.24, lArmRz: -0.38, lElbowRz: 1.96,
+          impact: 0.85,
+          phase: "MID BLOCK!",
+          strikeBone: "rHand",
+          padOffset: [0.76, 1.24, 0.12],
+        });
+        return sampleKeyframes([g, load, blk, g], t);
+      }
+
+      case "GUARD_BOUNCE": {
+        const up = copy({ hipY: 0.95, lKneeRz: -0.10, rKneeRz: -0.22, beltSwingZ: 0.22, phase: "BOUNCE" });
+        const dn = copy({ hipY: 0.83, lLegRz: 0.44, lKneeRz: -0.44, rLegRz: -0.36, rKneeRz: -0.52, beltSwingZ: -0.05, phase: "READY" });
+        return sampleKeyframes([up, dn, up, dn, up], t);
+      }
+
+      case "SPLIT_STRETCH": {
+        const mid = copy({
+          hipY: 0.72, rootRy: -1.55, torsoRz: -0.08,
+          lLegRx: 0.82, lLegRz: 0.0, lKneeRz: -0.08,
+          rLegRx: -0.82, rLegRz: 0.0, rKneeRz: -0.08,
+          rArmRz: 0.45, rElbowRz: 1.4, lArmRz: 0.45, lElbowRz: 1.4,
+          phase: "BREATHE",
+        });
+        const deep = copy({
+          hipY: 0.56, rootRy: -1.55, torsoRz: -0.24,
+          lLegRx: 1.12, lLegRz: 0.0, lKneeRz: -0.04,
+          rLegRx: -1.12, rLegRz: 0.0, rKneeRz: -0.04,
+          rArmRz: 0.45, rElbowRz: 1.4, lArmRz: 0.45, lElbowRz: 1.4,
+          phase: "HOLD STRETCH",
+        });
+        return sampleKeyframes([mid, deep, mid], t);
+      }
+
+      default:
+        return g;
+    }
+  }
+
+  function mirrorPoseZ(p) {
+    const m = Object.assign({}, p);
+    m.hipZ = -p.hipZ;
+    m.rootRx = -p.rootRx; m.rootRy = -p.rootRy;
+    m.torsoRx = -p.torsoRx; m.torsoRy = -p.torsoRy;
+    m.headRx = -p.headRx; m.headRy = -p.headRy;
+
+    // Swap Left <-> Right limbs and flip Rx/Ry signs
+    m.rLegRx = -p.lLegRx; m.rLegRy = -p.lLegRy; m.rLegRz = p.lLegRz;
+    m.rKneeRx = -p.lKneeRx; m.rKneeRy = -p.lKneeRy; m.rKneeRz = p.lKneeRz;
+    m.rFootRx = -p.lFootRx; m.rFootRy = -p.lFootRy; m.rFootRz = p.lFootRz;
+
+    m.lLegRx = -p.rLegRx; m.lLegRy = -p.rLegRy; m.lLegRz = p.rLegRz;
+    m.lKneeRx = -p.rKneeRx; m.lKneeRy = -p.rKneeRy; m.lKneeRz = p.rKneeRz;
+    m.lFootRx = -p.rFootRx; m.lFootRy = -p.rFootRy; m.lFootRz = p.rFootRz;
+
+    m.rArmRx = -p.lArmRx; m.rArmRy = -p.lArmRy; m.rArmRz = p.lArmRz;
+    m.rElbowRx = -p.lElbowRx; m.rElbowRy = -p.lElbowRy; m.rElbowRz = p.lElbowRz;
+
+    m.lArmRx = -p.rArmRx; m.lArmRy = -p.rArmRy; m.lArmRz = p.rArmRz;
+    m.lElbowRx = -p.rElbowRx; m.lElbowRy = -p.rElbowRy; m.lElbowRz = p.rElbowRz;
+
+    m.strikeBone = p.strikeBone === "rFoot" ? "lFoot" : (p.strikeBone === "rHand" ? "lHand" : p.strikeBone);
+    m.padOffset = [p.padOffset[0], p.padOffset[1], -p.padOffset[2]];
+    return m;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Dynamic 3D Motion Trail History (world-space points)
+  // ---------------------------------------------------------------------------
+  const TRAIL = [];
+  const MAX_TRAIL = 20;
+  let lastTech = STATE.technique;
+  let lastSide = STATE.side;
+  let wasImpacting = false;
+  let lastPhaseT = 0.0;
+  let lastPhaseCode = -1;
+
+  function phaseCodeFromState(phaseStr, t, impact) {
+    const s = (phaseStr || "").toUpperCase();
+    if (impact >= 0.55 || s.includes("THRUST") || s.includes("BLADE") || s.includes("WHIP") || s.includes("SNAP") || s.includes("DROP") || s.includes("SWEEP") || s.includes("JIREUGI") || s.includes("HOOK") || s.includes("SONNAL") || s.includes("BLOCK!")) {
+      return 3; // IMPACT
+    }
+    if (s.includes("RETRACT") || s.includes("RECOIL")) return 4; // RETRACT
+    if (s.includes("CHAMBER") || s.includes("KNEE") || s.includes("LOAD") || s.includes("WIND") || s.includes("DRAW")) return 2; // CHAMBER
+    if (s.includes("PIVOT") || s.includes("HIP") || s.includes("RISE") || s.includes("SWING")) return 1; // PIVOT
+    if (t > 0.78) return 5; // RETURN
+    return 0; // GUARD
+  }
+
+  // ---------------------------------------------------------------------------
+  // Render Dojang Arena (Octagonal Mat + Crimson Border + Grid + Taegeuk Wall)
+  // ---------------------------------------------------------------------------
+  function drawArena() {
+    // Outer crimson mat border
+    drawMesh(MESH.octagon, m4TRS(0, -0.025, 0, 0, Math.PI/8, 0, 2.75, 1, 2.75), [0.76, 0.08, 0.16], { shininess: 14, spec: 0.1, rim: 0.05 });
+    // Main royal-blue Taekwondo competition mat
+    drawMesh(MESH.octagon, m4TRS(0, -0.015, 0, 0, Math.PI/8, 0, 2.18, 1, 2.18), [0.10, 0.28, 0.62], { shininess: 18, spec: 0.14, rim: 0.08 });
+    // Subtle inner competition circle ring
+    drawMesh(MESH.torusRing, m4TRS(0, 0.002, 0, 0, 0, 0, 1.38, 0.12, 1.38), [0.92, 0.96, 1.0], { alpha: 0.24, unlit: true });
+
+    // Competition mat seam grid lines
+    const gridColor = [0.65, 0.80, 1.0];
+    for (let i = -2; i <= 2; i++) {
+      const o = i * 0.65;
+      drawMesh(MESH.box, m4TRS(0, 0.001, o, 0, 0, 0, 3.6, 0.003, 0.012), gridColor, { alpha: 0.14, unlit: true });
+      drawMesh(MESH.box, m4TRS(o, 0.001, 0, 0, 0, 0, 0.012, 0.003, 3.6), gridColor, { alpha: 0.14, unlit: true });
+    }
+
+    // Distant clean studio Taegeuk wall medallion on -Z side
+    drawMesh(MESH.disc, m4TRS(0.15, 1.65, -3.55, Math.PI/2, 0, 0, 0.92, 1, 0.92), [0.75, 0.82, 0.91], { alpha: 0.35, unlit: true });
+    drawMesh(MESH.torusRing, m4TRS(0.15, 1.65, -3.52, Math.PI/2, 0, 0, 0.94, 0.5, 0.94), [0.09, 0.16, 0.30], { alpha: 0.16, unlit: true });
+    drawMesh(MESH.disc, m4TRS(0.15, 1.72, -3.50, Math.PI/2, 0, 0, 0.48, 1, 0.38), [0.85, 0.08, 0.16], { alpha: 0.20, unlit: true });
+    drawMesh(MESH.disc, m4TRS(0.15, 1.56, -3.50, Math.PI/2, 0, 0, 0.48, 1, 0.38), [0.09, 0.32, 0.78], { alpha: 0.20, unlit: true });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Render Stylized 3D Hero Taekwondo Athlete (matches attached character)
+  // ---------------------------------------------------------------------------
+  function drawAthlete(p, beltRgb) {
+    const dobokWhite  = [0.97, 0.98, 0.99];
+    const dobokShade  = [0.86, 0.90, 0.95];
+    const skin        = [0.95, 0.74, 0.58];
+    const skinWarm    = [0.94, 0.62, 0.54];
+    const hairDark    = [0.24, 0.14, 0.08];
+    const hairHi      = [0.39, 0.24, 0.13];
+    const browCol     = [0.19, 0.10, 0.06];
+    const irisBlue    = [0.13, 0.46, 0.84];
+    const pupilDark   = [0.05, 0.07, 0.12];
+    const collarBlue  = [0.17, 0.35, 0.64];
+    const patchRed    = [0.79, 0.15, 0.20];
+    const shoeDark    = [0.13, 0.14, 0.17];
+    const shoeWhite   = [0.95, 0.96, 0.98];
+    const tailCol     = (beltRgb[0] > 0.9 && beltRgb[1] > 0.9 && beltRgb[2] > 0.9) ? [0.82, 0.85, 0.89] : beltRgb;
+    const strikeGlowCol = [0.98, 0.16, 0.22];
+    const goldCol     = [0.98, 0.78, 0.16];
+
+    // Dynamic grounding shadow directly below athlete's pelvis
+    drawMesh(MESH.disc, m4TRS(p.hipX, 0.004, p.hipZ, 0, 0, 0, 0.54, 1, 0.46), [0.04, 0.10, 0.24], { alpha: 0.34, unlit: true });
+
+    // Pelvis / Root transform
+    const root = m4TRS(p.hipX, p.hipY, p.hipZ, p.rootRx, p.rootRy, p.rootRz, 1, 1, 1);
+
+    // Sculpted Pelvis / Hip block in dobok trousers
+    drawMesh(MESH.sphere, m4Mul(root, m4TRS(0, -0.02, 0, 0, 0, 0, 0.135, 0.12, 0.175)), dobokShade, { shininess: 14, spec: 0.12 });
+
+    // Flared Dobok Jacket Skirt below the belt + subtle hem shadow & side vents
+    drawMesh(MESH.cylSkirt, m4Mul(root, m4TRS(0, -0.175, 0, 0, 0, 0, 0.150, 0.195, 0.194)), dobokWhite, { shininess: 18, spec: 0.16 });
+    drawMesh(MESH.torusBelt, m4Mul(root, m4TRS(0, -0.172, 0, 0, 0, 0, 0.172, 0.04, 0.222)), [0.22, 0.29, 0.40], { alpha: 0.38 });
+    // Side slit notches on dobok skirt (signature silhouette from attached character)
+    drawMesh(MESH.box, m4Mul(root, m4TRS(0.01, -0.12, 0.188, 0, 0, 0, 0.022, 0.10, 0.016)), [0.16, 0.20, 0.28], { alpha: 0.72 });
+    drawMesh(MESH.box, m4Mul(root, m4TRS(0.01, -0.12, -0.188, 0, 0, 0, 0.022, 0.10, 0.016)), [0.16, 0.20, 0.28], { alpha: 0.72 });
+
+    // Hip-axis turnover guide ring around waist (helps learners see hip rotation!)
+    if (STATE.showGuides && STATE.technique !== "GUARD_BOUNCE" && STATE.technique !== "SPLIT_STRETCH") {
+      drawMesh(MESH.torusRing, m4Mul(root, m4TRS(0, 0.03, 0, 0, 0, 0, 0.34, 0.24, 0.34)), [0.14, 0.45, 0.96], { alpha: 0.30, unlit: true });
+      drawMesh(MESH.box, m4Mul(root, m4TRS(0.36, 0.03, 0, 0, 0, 0, 0.11, 0.018, 0.032)), goldCol, { alpha: 0.75, unlit: true });
+    }
+
+    // 3D Belt wrapping around waist + front knot + dual fluttering tails
+    drawMesh(MESH.torusBelt, m4Mul(root, m4TRS(0, 0.03, 0, 0, 0, 0, 0.156, 0.21, 0.188)), beltRgb, { shininess: 22, spec: 0.20 });
+    drawMesh(MESH.box, m4Mul(root, m4TRS(0.160, 0.03, 0, 0.24, 0, 0.18, 0.056, 0.072, 0.088)), beltRgb, { shininess: 22, spec: 0.20 });
+    const tailSwing = p.beltSwingZ || 0.14;
+    const t1 = m4Mul(root, m4TRS(0.168, 0.015, 0.032, -0.24 - tailSwing * 0.28, 0, -0.18 - tailSwing * 0.65, 1, 1, 1));
+    drawMesh(MESH.box, m4Mul(t1, m4TRS(0, -0.145, 0, 0, 0, 0, 0.020, 0.29, 0.048)), tailCol, { shininess: 18, spec: 0.15 });
+    const t2 = m4Mul(root, m4TRS(0.168, 0.015, -0.032, 0.22 + tailSwing * 0.26, 0, -0.12 - tailSwing * 0.58, 1, 1, 1));
+    drawMesh(MESH.box, m4Mul(t2, m4TRS(0, -0.155, 0, 0, 0, 0, 0.020, 0.31, 0.048)), tailCol, { shininess: 18, spec: 0.15 });
+
+    // Torso / Chest Hierarchy
+    const torso = m4Mul(root, m4TRS(0, 0.06, 0, p.torsoRx, p.torsoRy, p.torsoRz, 1, 1, 1));
+    // Athletic soft-tailored dobok jacket
+    drawMesh(MESH.cylTorso, m4Mul(torso, m4TRS(0, 0.0, 0, 0, 0, 0, 0.150, 0.43, 0.220)), dobokWhite, { shininess: 16, spec: 0.14 });
+    // Chest fullness
+    drawMesh(MESH.sphere, m4Mul(torso, m4TRS(0.03, 0.30, 0, 0, 0, 0, 0.132, 0.148, 0.212)), dobokWhite, { shininess: 18, spec: 0.15 });
+    // Upper back shoulder shelf
+    drawMesh(MESH.sphere, m4Mul(torso, m4TRS(-0.02, 0.37, 0, 0, 0, 0, 0.11, 0.09, 0.232)), dobokWhite, { shininess: 16, spec: 0.14 });
+
+    // Inner chest skin peek inside V-neck
+    drawMesh(MESH.box, m4Mul(torso, m4TRS(0.128, 0.355, 0, 0, 0, -0.18, 0.030, 0.145, 0.070)), skin, { shininess: 22, spec: 0.14 });
+    // Signature Royal Blue V-Neck Dobok Collar Trim (matches attached hero athlete!)
+    drawMesh(MESH.box, m4Mul(torso, m4TRS(0.118, 0.295, 0.056, -0.34, 0.26, -0.22, 0.044, 0.305, 0.042)), collarBlue, { shininess: 20, spec: 0.20 });
+    drawMesh(MESH.box, m4Mul(torso, m4TRS(0.118, 0.295, -0.056, 0.34, -0.26, -0.22, 0.044, 0.305, 0.042)), collarBlue, { shininess: 20, spec: 0.20 });
+    drawMesh(MESH.torusBelt, m4Mul(torso, m4TRS(-0.01, 0.432, 0, 0, 0, -0.08, 0.094, 0.13, 0.098)), collarBlue, { shininess: 20, spec: 0.20 });
+
+    // Neck + Expressive Stylized Hero Head (Pixar-style proportions from attachment)
+    const neck = m4Mul(torso, m4TRS(0, 0.425, 0, 0, 0, 0, 1, 1, 1));
+    drawMesh(MESH.cylStd, m4Mul(neck, m4TRS(0, 0, 0, 0, 0, 0, 0.064, 0.11, 0.064)), skin, { shininess: 24, spec: 0.16 });
+    const head = m4Mul(neck, m4TRS(0.015, 0.235, 0, p.headRx, p.headRy, p.headRz, 1, 1, 1));
+
+    // Rounded hero cranium + soft cheeks + sculpted chin
+    drawMesh(MESH.sphere, m4Mul(head, m4TRS(0, 0, 0, 0, 0, 0, 0.148, 0.160, 0.142)), skin, { shininess: 22, spec: 0.16 });
+    drawMesh(MESH.sphere, m4Mul(head, m4TRS(0.048, -0.064, 0, 0, 0, 0, 0.088, 0.082, 0.088)), skin, { shininess: 20, spec: 0.14 });
+    // Soft warm cheek blush accents
+    drawMesh(MESH.sphere, m4Mul(head, m4TRS(0.104, -0.025, 0.072, 0, 0, 0, 0.042, 0.028, 0.036)), skinWarm, { alpha: 0.42 });
+    drawMesh(MESH.sphere, m4Mul(head, m4TRS(0.104, -0.025, -0.072, 0, 0, 0, 0.042, 0.028, 0.036)), skinWarm, { alpha: 0.42 });
+
+    // Rounded ears with inner contour
+    drawMesh(MESH.sphere, m4Mul(head, m4TRS(-0.012, -0.012, 0.138, 0, 0, 0, 0.036, 0.046, 0.022)), skin, { shininess: 20, spec: 0.14 });
+    drawMesh(MESH.sphere, m4Mul(head, m4TRS(-0.012, -0.012, -0.138, 0, 0, 0, 0.036, 0.046, 0.022)), skin, { shininess: 20, spec: 0.14 });
+    drawMesh(MESH.sphere, m4Mul(head, m4TRS(-0.008, -0.014, 0.150, 0, 0, 0, 0.018, 0.026, 0.010)), skinWarm, { alpha: 0.55 });
+    drawMesh(MESH.sphere, m4Mul(head, m4TRS(-0.008, -0.014, -0.150, 0, 0, 0, 0.018, 0.026, 0.010)), skinWarm, { alpha: 0.55 });
+
+    // Cute sculpted nose
+    drawMesh(MESH.sphere, m4Mul(head, m4TRS(0.148, -0.014, 0, 0, 0, 0, 0.030, 0.026, 0.026)), skin, { shininess: 24, spec: 0.16 });
+    // Confident slight smile / mouth
+    drawMesh(MESH.box, m4Mul(head, m4TRS(0.132, -0.072, 0.006, 0.08, 0.04, 0.0, 0.014, 0.011, 0.046)), [0.56, 0.28, 0.22], { shininess: 16, spec: 0.1 });
+
+    // Large expressive blue eyes (white sclera + vibrant blue iris + pupil + bright sparkle catchlights)
+    function drawEye(zSign) {
+      const ez = zSign * 0.056;
+      // Eye white
+      drawMesh(MESH.sphere, m4Mul(head, m4TRS(0.120, 0.028, ez, 0, 0, 0, 0.032, 0.039, 0.035)), [0.99, 0.99, 1.0], { shininess: 60, spec: 0.45 });
+      // Upper lash line shadow
+      drawMesh(MESH.box, m4Mul(head, m4TRS(0.134, 0.059, ez, zSign * 0.12, 0, 0, 0.018, 0.010, 0.052)), browCol);
+      // Vibrant blue iris
+      drawMesh(MESH.sphere, m4Mul(head, m4TRS(0.142, 0.027, ez, 0, 0, 0, 0.016, 0.027, 0.025)), irisBlue, { shininess: 55, spec: 0.35 });
+      // Dark pupil
+      drawMesh(MESH.sphere, m4Mul(head, m4TRS(0.151, 0.027, ez, 0, 0, 0, 0.010, 0.017, 0.016)), pupilDark, { shininess: 70, spec: 0.5 });
+      // Crisp white catchlight sparkle
+      drawMesh(MESH.sphere, m4Mul(head, m4TRS(0.156, 0.040, ez - zSign * 0.008, 0, 0, 0, 0.006, 0.007, 0.007)), [1, 1, 1], { unlit: true });
+      // Thick determined dark-brown eyebrow
+      drawMesh(MESH.box, m4Mul(head, m4TRS(0.126, 0.088, ez, zSign * 0.22, -zSign * 0.10, -0.05, 0.028, 0.022, 0.068)), browCol, { shininess: 18, spec: 0.12 });
+    }
+    drawEye(1);
+    drawEye(-1);
+
+    // Sculpted Voluminous Spiky Dark-Brown Hair (matches attached character silhouette)
+    drawMesh(MESH.sphere, m4Mul(head, m4TRS(-0.022, 0.058, 0, 0, 0, -0.16, 0.152, 0.132, 0.148)), hairDark, { shininess: 34, spec: 0.28 });
+    // Tapered back/nape volume
+    drawMesh(MESH.sphere, m4Mul(head, m4TRS(-0.092, -0.010, 0, 0, 0, 0.15, 0.082, 0.108, 0.126)), hairDark, { shininess: 30, spec: 0.24 });
+    // Sideburn wisps framing ears
+    drawMesh(MESH.box, m4Mul(head, m4TRS(0.048, 0.018, 0.132, 0.0, 0.18, -0.22, 0.042, 0.086, 0.026)), hairDark, { shininess: 30, spec: 0.24 });
+    drawMesh(MESH.box, m4Mul(head, m4TRS(0.048, 0.018, -0.132, 0.0, -0.18, -0.22, 0.042, 0.086, 0.026)), hairDark, { shininess: 30, spec: 0.24 });
+    // Swept-up hero top spikes (layered dark espresso + warm chestnut highlight tufts)
+    drawMesh(MESH.sphere, m4Mul(head, m4TRS(0.068, 0.172, -0.02, 0.18, 0.08, -0.45, 0.092, 0.060, 0.062)), hairHi, { shininess: 38, spec: 0.30 });
+    drawMesh(MESH.sphere, m4Mul(head, m4TRS(0.086, 0.198, 0.032, -0.22, -0.12, -0.62, 0.078, 0.048, 0.052)), hairDark, { shininess: 38, spec: 0.30 });
+    drawMesh(MESH.sphere, m4Mul(head, m4TRS(0.018, 0.205, 0.0, 0.0, 0.0, -0.38, 0.082, 0.066, 0.074)), hairHi, { shininess: 38, spec: 0.30 });
+    drawMesh(MESH.sphere, m4Mul(head, m4TRS(0.042, 0.158, 0.086, -0.35, 0.0, -0.30, 0.068, 0.056, 0.052)), hairDark, { shininess: 34, spec: 0.26 });
+    drawMesh(MESH.sphere, m4Mul(head, m4TRS(0.042, 0.158, -0.086, 0.35, 0.0, -0.30, 0.068, 0.056, 0.052)), hairDark, { shininess: 34, spec: 0.26 });
+    drawMesh(MESH.sphere, m4Mul(head, m4TRS(-0.052, 0.174, 0.018, 0.0, 0.0, 0.28, 0.084, 0.058, 0.076)), hairDark, { shininess: 34, spec: 0.26 });
+    // Front spiky swept bangs framing forehead
+    drawMesh(MESH.box, m4Mul(head, m4TRS(0.118, 0.132, -0.028, 0.18, 0.14, -0.68, 0.095, 0.046, 0.058)), hairHi, { shininess: 38, spec: 0.32 });
+    drawMesh(MESH.box, m4Mul(head, m4TRS(0.106, 0.146, 0.052, -0.25, -0.18, -0.58, 0.078, 0.040, 0.050)), hairDark, { shininess: 36, spec: 0.28 });
+
+    // Helper for Arms (with Red Shoulder Patches + White Emblem + Royal Blue Sleeve Cuffs!)
+    function drawArm(isRight, aRx, aRy, aRz, eRx, eRy, eRz, isStrikingHand) {
+      const zOff = isRight ? 0.226 : -0.226;
+      const sideSign = isRight ? 1 : -1;
+      // Shoulder deltoid cap
+      drawMesh(MESH.sphere, m4Mul(torso, m4TRS(0, 0.375, zOff, 0, 0, 0, 0.080, 0.080, 0.080)), dobokWhite);
+      const upperArmJoint = m4Mul(torso, m4TRS(0, 0.375, zOff, aRx, aRy, aRz, 1, 1, 1));
+      const elbow = drawSegmentFromLocal(torso, 0, 0.375, zOff, aRx, aRy, aRz, 0.280, 1.0, 1.0, MESH.cylUpperArm, dobokWhite);
+
+      // Signature Red Rectangular Shoulder Patch with Crisp White Emblem on outer upper sleeve
+      drawMesh(MESH.box, m4Mul(upperArmJoint, m4TRS(0.0, -0.105, sideSign * 0.062, 0, 0, 0, 0.066, 0.088, 0.022)), patchRed, { shininess: 18, spec: 0.15 });
+      drawMesh(MESH.disc, m4Mul(upperArmJoint, m4TRS(0.0, -0.105, sideSign * 0.075, sideSign * Math.PI/2, 0, 0, 0.024, 1, 0.024)), [0.98, 0.98, 0.99], { shininess: 22, spec: 0.2 });
+
+      drawMesh(MESH.sphere, m4Mul(elbow, m4TRS(0, 0, 0, 0, 0, 0, 0.062, 0.062, 0.062)), dobokShade);
+      const wrist = drawSegmentFromLocal(elbow, 0, 0, 0, eRx, eRy, eRz, 0.260, 1.0, 1.0, MESH.cylForearm, dobokWhite);
+      // Thick Signature Royal Blue Sleeve Cuff matching attached character!
+      drawMesh(MESH.cylStd, m4Mul(wrist, m4TRS(0, -0.005, 0, 0, 0, 0, 0.058, 0.072, 0.058)), collarBlue, { shininess: 20, spec: 0.18 });
+      drawMesh(MESH.torusBelt, m4Mul(wrist, m4TRS(0, 0.066, 0, 0, 0, 0, 0.058, 0.04, 0.058)), [0.10, 0.23, 0.48], { alpha: 0.65 });
+
+      // Hand: Fist or open Knife-Hand
+      let handCenter;
+      if (p.knifeHand && isStrikingHand) {
+        drawMesh(MESH.box, m4Mul(wrist, m4TRS(0.01, -0.055, 0, 0, 0, 0, 0.022, 0.115, 0.056)), skin, { shininess: 24, spec: 0.18 });
+        handCenter = m4TransformPoint(wrist, [0.01, -0.09, 0]);
+      } else {
+        drawMesh(MESH.sphere, m4Mul(wrist, m4TRS(0, -0.048, 0, 0, 0, 0, 0.052, 0.056, 0.050)), skin, { shininess: 24, spec: 0.18 });
+        handCenter = m4TransformPoint(wrist, [0, -0.058, 0]);
+      }
+      if (isStrikingHand && p.impact > 0.35) {
+        drawMesh(MESH.sphere, m4TRS(handCenter[0], handCenter[1], handCenter[2], 0, 0, 0, 0.105, 0.105, 0.105), strikeGlowCol, { alpha: 0.40 * p.impact, unlit: true });
+      }
+      return handCenter;
+    }
+
+    // Helper for Legs (Full Articulated Black-and-White Taekwondo Training Sneakers!)
+    function drawLeg(isRight, lRx, lRy, lRz, kRx, kRy, kRz, fRx, fRy, fRz, isStrikingFoot) {
+      const zOff = isRight ? 0.105 : -0.105;
+      drawMesh(MESH.sphere, m4Mul(root, m4TRS(0, -0.04, zOff, 0, 0, 0, 0.108, 0.108, 0.108)), dobokShade);
+      const knee = drawSegmentFromLocal(root, 0, -0.04, zOff, lRx, lRy, lRz, 0.430, 1.0, 1.0, MESH.cylThigh, dobokWhite);
+      // Articulated knee cap + subtle seam ring so knee bend angle reads clearly
+      drawMesh(MESH.sphere, m4Mul(knee, m4TRS(0, 0, 0, 0, 0, 0, 0.086, 0.086, 0.086)), dobokShade);
+      drawMesh(MESH.torusBelt, m4Mul(knee, m4TRS(0, 0, 0, 0, 0, 0, 0.086, 0.04, 0.086)), [0.22, 0.29, 0.40], { alpha: 0.28 });
+      const ankle = drawSegmentFromLocal(knee, 0, 0, 0, kRx, kRy, kRz, 0.420, 1.06, 1.06, MESH.cylShin, dobokWhite);
+      // Crisp wide ankle cuff hem trim
+      drawMesh(MESH.torusBelt, m4Mul(ankle, m4TRS(0, 0.032, 0, 0, 0, 0, 0.075, 0.055, 0.075)), [0.22, 0.29, 0.40], { alpha: 0.48 });
+
+      // Black-and-white Taekwondo Training Sneaker (matches attached character!)
+      const foot = m4Mul(ankle, m4TRS(0, -0.014, 0, fRx, fRy, fRz, 1, 1, 1));
+      // Sneaker white ankle collar peeking beneath cuff
+      drawMesh(MESH.cylStd, m4Mul(foot, m4TRS(-0.004, -0.015, 0, 0, 0, 0, 0.050, 0.038, 0.046)), shoeWhite, { shininess: 24, spec: 0.18 });
+      // Crisp white rubber midsole & outsole running full length of foot
+      drawMesh(MESH.box, m4Mul(foot, m4TRS(0.052, -0.050, 0, 0, 0, -0.02, 0.198, 0.024, 0.084)), shoeWhite, { shininess: 24, spec: 0.18 });
+      drawMesh(MESH.sphere, m4Mul(foot, m4TRS(0.146, -0.048, 0, 0, 0, 0, 0.054, 0.014, 0.042)), shoeWhite, { shininess: 24, spec: 0.18 });
+      drawMesh(MESH.sphere, m4Mul(foot, m4TRS(-0.042, -0.048, 0, 0, 0, 0, 0.048, 0.014, 0.041)), shoeWhite, { shininess: 24, spec: 0.18 });
+      // Charcoal-black sneaker upper (heel cup, midfoot, toe box)
+      drawMesh(MESH.sphere, m4Mul(foot, m4TRS(-0.030, -0.022, 0, 0, 0, 0, 0.050, 0.040, 0.043)), shoeDark, { shininess: 32, spec: 0.25 });
+      drawMesh(MESH.box, m4Mul(foot, m4TRS(0.050, -0.022, 0, 0, 0, -0.07, 0.142, 0.044, 0.078)), shoeDark, { shininess: 32, spec: 0.25 });
+      drawMesh(MESH.sphere, m4Mul(foot, m4TRS(0.132, -0.030, 0, 0, 0, 0, 0.056, 0.030, 0.046)), shoeDark, { shininess: 34, spec: 0.26 });
+      // White laces / athletic stripes on instep
+      drawMesh(MESH.box, m4Mul(foot, m4TRS(0.058, 0.002, 0, 0, 0, -0.10, 0.020, 0.010, 0.056)), shoeWhite, { shininess: 20, spec: 0.15 });
+      drawMesh(MESH.box, m4Mul(foot, m4TRS(0.088, -0.004, 0, 0, 0, -0.10, 0.018, 0.010, 0.050)), shoeWhite, { shininess: 20, spec: 0.15 });
+      // Subtle white rubber toe tip
+      drawMesh(MESH.sphere, m4Mul(foot, m4TRS(0.168, -0.036, 0, 0, 0, 0, 0.026, 0.018, 0.036)), shoeWhite, { shininess: 24, spec: 0.18 });
+
+      const contactPt = m4TransformPoint(foot, [0.06, -0.02, 0]);
+      const toePt = m4TransformPoint(foot, [0.16, -0.02, 0]);
+
+      // Standing-foot pivot indicator ring on mat so learners see exact foot pivot angle!
+      if (!isStrikingFoot && STATE.showGuides && contactPt[1] < 0.22) {
+        drawMesh(MESH.torusRing, m4TRS(contactPt[0], 0.008, contactPt[2], 0, 0, 0, 0.22, 0.35, 0.22), goldCol, { alpha: 0.65, unlit: true });
+        const dx = toePt[0] - contactPt[0];
+        const dz = toePt[2] - contactPt[2];
+        const ang = Math.atan2(-dz, dx);
+        drawMesh(MESH.box, m4TRS(contactPt[0] + Math.cos(ang)*0.16, 0.012, contactPt[2] - Math.sin(ang)*0.16, 0, ang, 0, 0.22, 0.012, 0.036), goldCol, { alpha: 0.85, unlit: true });
+      }
+
+      // Highlight exact striking surface (heel / blade / instep / ball) during kick!
+      if (isStrikingFoot && STATE.showGuides) {
+        const gScale = p.impact > 0.3 ? 0.125 : 0.078;
+        const gCol = p.impact > 0.3 ? goldCol : strikeGlowCol;
+        const gAlpha = p.impact > 0.3 ? 0.48 : 0.22;
+        drawMesh(MESH.sphere, m4TRS(contactPt[0], contactPt[1], contactPt[2], 0, 0, 0, gScale, gScale, gScale), gCol, { alpha: gAlpha, unlit: true });
+      }
+      return contactPt;
+    }
+
+    const rFootPt = drawLeg(true,  p.rLegRx, p.rLegRy, p.rLegRz, p.rKneeRx, p.rKneeRy, p.rKneeRz, p.rFootRx, p.rFootRy, p.rFootRz, p.strikeBone === "rFoot");
+    const lFootPt = drawLeg(false, p.lLegRx, p.lLegRy, p.lLegRz, p.lKneeRx, p.lKneeRy, p.lKneeRz, p.lFootRx, p.lFootRy, p.lFootRz, p.strikeBone === "lFoot");
+    const rHandPt = drawArm(true,  p.rArmRx, p.rArmRy, p.rArmRz, p.rElbowRx, p.rElbowRy, p.rElbowRz, p.strikeBone === "rHand");
+    const lHandPt = drawArm(false, p.lArmRx, p.lArmRy, p.lArmRz, p.lElbowRx, p.lElbowRy, p.lElbowRz, p.strikeBone === "lHand");
+
+    if (p.strikeBone === "rFoot") return rFootPt;
+    if (p.strikeBone === "lFoot") return lFootPt;
+    if (p.strikeBone === "rHand") return rHandPt;
+    return lHandPt;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3D Target Pad + Recoil Stand + Impact Shockwave + 3D Motion Trail
+  // ---------------------------------------------------------------------------
+  function drawTargetPadAndGuides(p, strikePt) {
+    if (!STATE.showGuides) return;
+    if (STATE.technique === "GUARD_BOUNCE" || STATE.technique === "SPLIT_STRETCH") return;
+
+    const px = p.padOffset[0], py = p.padOffset[1], pz = p.padOffset[2];
+    const recoil = p.impact * 0.14;
+    const tilt = -p.impact * 0.24;
+
+    // Weighted circular base + steel stand post
+    const baseX = px + 0.22 + recoil * 0.25;
+    drawMesh(MESH.cylStd, m4TRS(baseX, 0, pz, 0, 0, 0, 0.25, 0.055, 0.25), [0.10, 0.13, 0.18], { shininess: 35, spec: 0.3 });
+    drawMesh(MESH.cylStd, m4TRS(baseX, 0.05, pz, 0, 0, 0, 0.032, Math.max(0.25, py - 0.15), 0.032), [0.55, 0.62, 0.72], { shininess: 65, spec: 0.55 });
+
+    // Thick cushioned kicking pad body with crimson/gold active highlight
+    const padMat = m4TRS(px + recoil, py, pz, 0, 0, tilt, 1, 1, 1);
+    const bodyCol = p.impact > 0.35 ? [0.85, 0.08, 0.16] : [0.09, 0.15, 0.25];
+    drawMesh(MESH.box, m4Mul(padMat, m4TRS(0.08, 0, 0, 0, 0, 0, 0.16, 0.54, 0.36)), bodyCol, { shininess: 30, spec: 0.28 });
+    // Strike face gold/crimson bullseye facing athlete (-X)
+    drawMesh(MESH.disc, m4Mul(padMat, m4TRS(-0.005, 0, 0, 0, 0, Math.PI/2, 0.145, 1, 0.145)), p.impact > 0.35 ? [0.98, 0.78, 0.16] : [0.85, 0.08, 0.16], { shininess: 22, spec: 0.2 });
+    drawMesh(MESH.disc, m4Mul(padMat, m4TRS(-0.008, 0, 0, 0, 0, Math.PI/2, 0.068, 1, 0.068)), [1, 1, 1], { unlit: true });
+
+    // 3D Impact Shockwave Ring expanding on strike!
+    if (p.impact > 0.25) {
+      const rScale = 0.18 + (p.impact * 0.28);
+      drawMesh(MESH.torusRing, m4TRS(px - 0.02, py, pz, 0, 0, Math.PI/2, rScale, 0.85, rScale), [0.98, 0.80, 0.18], { alpha: 0.82 * p.impact, unlit: true });
+      drawMesh(MESH.torusRing, m4TRS(px - 0.01, py, pz, 0, 0, Math.PI/2, rScale * 0.65, 0.55, rScale * 0.65), [0.92, 0.08, 0.18], { alpha: 0.90 * p.impact, unlit: true });
+    }
+
+    // 3D Motion Trail Spheres tracing exact foot/hand path through space!
+    for (let i = 0; i < TRAIL.length; i++) {
+      const pt = TRAIL[i];
+      const frac = (i + 1) / TRAIL.length;
+      const rad = 0.016 + frac * 0.032;
+      const col = frac > 0.65 ? [0.95, 0.14, 0.22] : [0.14, 0.45, 0.96];
+      drawMesh(MESH.sphere, m4TRS(pt[0], pt[1], pt[2], 0, 0, 0, rad, rad, rad), col, { alpha: frac * 0.52, unlit: true });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Touch / Mouse Orbit + Pinch Zoom Controls
+  // ---------------------------------------------------------------------------
+  const pointers = new Map();
+  let lastPinchDist = 0;
+
+  canvas.addEventListener("pointerdown", (e) => {
+    canvas.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2) {
+      const pts = Array.from(pointers.values());
+      lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    }
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    const prev = pointers.get(e.pointerId);
+    const cur = { x: e.clientX, y: e.clientY };
+    pointers.set(e.pointerId, cur);
+
+    if (pointers.size === 1) {
+      const dx = cur.x - prev.x;
+      const dy = cur.y - prev.y;
+      STATE.targetAz -= dx * 0.011;
+      STATE.targetEl = Math.max(0.05, Math.min(1.40, STATE.targetEl + dy * 0.008));
+    } else if (pointers.size === 2) {
+      const pts = Array.from(pointers.values());
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      if (lastPinchDist > 0) {
+        STATE.targetDist = Math.max(2.1, Math.min(6.2, STATE.targetDist - (dist - lastPinchDist) * 0.008));
+      }
+      lastPinchDist = dist;
+    }
+  });
+  const endPointer = (e) => {
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) lastPinchDist = 0;
+  };
+  canvas.addEventListener("pointerup", endPointer);
+  canvas.addEventListener("pointercancel", endPointer);
+
+  // ---------------------------------------------------------------------------
+  // Resize & Main Animation Loop
+  // ---------------------------------------------------------------------------
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
+    const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+      gl.viewport(0, 0, w, h);
+    }
+  }
+  window.addEventListener("resize", resize);
+
+  const phasePill = document.getElementById("phase-pill");
+  const sidePill = document.getElementById("side-pill");
+  const surfaceLabel = document.getElementById("strike-surface-label");
+  const phaseFill = document.getElementById("phase-fill");
+
+  let lastTime = performance.now();
+
+  function frame(now) {
+    if (disposed || contextLost) return;
+    rafId = 0;
+    resize();
+    const dt = Math.min(64, Math.max(1, now - lastTime));
+    lastTime = now;
+
+    if (STATE.technique !== lastTech || STATE.side !== lastSide) {
+      TRAIL.length = 0;
+      wasImpacting = false;
+      lastPhaseCode = -1;
+      lastPhaseT = STATE.phaseT;
+      lastTech = STATE.technique;
+      lastSide = STATE.side;
+    }
+
+    if (STATE.isPlaying) {
+      // Gentle slow-motion dwell near peak extension in slow/practice mode so kicks are crystal clear
+      const isSlowPractice = STATE.cycleDurationMs >= 2400;
+      const previewPose = poseForTechnique(STATE.technique, STATE.phaseT);
+      const speedMul = (isSlowPractice && previewPose.impact > 0.35) ? 0.55 : 1.0;
+      const nextT = (STATE.phaseT + (dt * speedMul) / Math.max(600, STATE.cycleDurationMs)) % 1.0;
+      if (nextT < lastPhaseT) {
+        wasImpacting = false;
+        lastPhaseCode = -1;
+      }
+      lastPhaseT = nextT;
+      STATE.phaseT = nextT;
+    }
+
+    // Smoothly ease camera orbit
+    STATE.az += (STATE.targetAz - STATE.az) * 0.14;
+    STATE.el += (STATE.targetEl - STATE.el) * 0.14;
+    STATE.dist += (STATE.targetDist - STATE.dist) * 0.14;
+
+    const eye = [
+      STATE.targetX + Math.sin(STATE.az) * Math.cos(STATE.el) * STATE.dist,
+      STATE.targetY + Math.sin(STATE.el) * STATE.dist,
+      Math.cos(STATE.az) * Math.cos(STATE.el) * STATE.dist,
+    ];
+    const target = [STATE.targetX, STATE.targetY, 0];
+    const aspect = canvas.width / Math.max(1, canvas.height);
+    const viewProj = m4Mul(m4Perspective(0.68, aspect, 0.1, 40.0), m4LookAt(eye, target, [0, 1, 0]));
+
+    gl.clearColor(0.86, 0.90, 0.96, 1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+    gl.uniformMatrix4fv(LOC.uViewProj, false, viewProj);
+    gl.uniform3f(LOC.uEye, eye[0], eye[1], eye[2]);
+
+    const rawPose = poseForTechnique(STATE.technique, STATE.phaseT);
+    const pose = STATE.side === "LEFT" ? mirrorPoseZ(rawPose) : rawPose;
+    const beltRgb = hexToRgb(STATE.beltHex);
+
+    drawArena();
+    const strikePt = drawAthlete(pose, beltRgb);
+
+    if (STATE.isPlaying && strikePt) {
+      TRAIL.push(strikePt);
+      if (TRAIL.length > MAX_TRAIL) TRAIL.shift();
+    } else if (!STATE.isPlaying && TRAIL.length === 0 && strikePt) {
+      TRAIL.push(strikePt);
+    }
+
+    drawTargetPadAndGuides(pose, strikePt);
+
+    // Trigger Android haptic feedback exactly on target impact rising edge
+    const isActiveStrikeTech =
+      STATE.technique !== "GUARD_BOUNCE" && STATE.technique !== "SPLIT_STRETCH";
+    const isImpactingNow = STATE.isPlaying && isActiveStrikeTech && pose.impact >= 0.62;
+    if (isImpactingNow && !wasImpacting) {
+      wasImpacting = true;
+      try {
+        if (window.TkdImpactBridge && typeof window.TkdImpactBridge.onTargetImpact === "function") {
+          window.TkdImpactBridge.onTargetImpact();
+        }
+      } catch (_) {}
+    } else if (pose.impact < 0.35) {
+      wasImpacting = false;
+    }
+
+    // Emit numeric phase transition to Android voice coach bridge
+    const pCode = phaseCodeFromState(pose.phase, STATE.phaseT, pose.impact);
+    if (STATE.isPlaying && isActiveStrikeTech && pCode !== lastPhaseCode) {
+      lastPhaseCode = pCode;
+      try {
+        if (window.TkdImpactBridge && typeof window.TkdImpactBridge.onPhaseChanged === "function") {
+          window.TkdImpactBridge.onPhaseChanged(pCode);
+        }
+      } catch (_) {}
+    }
+
+    // Update lightweight HUD badges
+    const isImpact = pose.impact > 0.35;
+    phasePill.textContent = STATE.isPlaying ? pose.phase : `${pose.phase} · INSPECT`;
+    phasePill.className = isImpact ? "pill impact" : "pill";
+    sidePill.textContent = STATE.side === "BOTH" ? "3D · BOTH SIDES" : `3D · ${STATE.side}`;
+    surfaceLabel.textContent = "STRIKE: " + (STRIKE_SURFACES[STATE.technique] || "FORM");
+    phaseFill.style.width = `${Math.round(STATE.phaseT * 100)}%`;
+
+    if (!disposed && !contextLost) {
+      rafId = requestAnimationFrame(frame);
+    }
+  }
+
+  // Safe external API invoked by Android WebView
+  window.setTkdState = function(cfg) {
+    if (!cfg || typeof cfg !== "object") return;
+    if (typeof cfg.technique === "string") STATE.technique = cfg.technique;
+    if (typeof cfg.side === "string") STATE.side = cfg.side;
+    if (typeof cfg.beltHex === "string") STATE.beltHex = cfg.beltHex;
+    if (typeof cfg.manualPhaseT === "number" && cfg.manualPhaseT >= 0 && cfg.manualPhaseT <= 1) {
+      STATE.phaseT = cfg.manualPhaseT;
+      lastPhaseT = cfg.manualPhaseT;
+      const mp = poseForTechnique(STATE.technique, STATE.phaseT);
+      lastPhaseCode = phaseCodeFromState(mp.phase, STATE.phaseT, mp.impact);
+      if (mp.impact < 0.35) wasImpacting = false;
+    }
+    if (typeof cfg.isPlaying === "boolean") {
+      if (!cfg.isPlaying && STATE.isPlaying && !(typeof cfg.manualPhaseT === "number" && cfg.manualPhaseT >= 0)) {
+        // Freeze gracefully at peak extension when paused so user can inspect form
+        if (STATE.technique === "GUARD_BOUNCE") STATE.phaseT = 0.0;
+        else if (STATE.technique === "SPLIT_STRETCH") STATE.phaseT = 0.5;
+        else if (STATE.technique === "BACK_KICK") STATE.phaseT = 0.50;
+        else STATE.phaseT = 0.52;
+        lastPhaseT = STATE.phaseT;
+        wasImpacting = true;
+      }
+      STATE.isPlaying = cfg.isPlaying;
+    }
+    if (typeof cfg.cycleDurationMs === "number") STATE.cycleDurationMs = cfg.cycleDurationMs;
+    if (typeof cfg.showGuides === "boolean") STATE.showGuides = cfg.showGuides;
+    if (typeof cfg.camPreset === "string" && CAM_PRESETS[cfg.camPreset]) {
+      const p = CAM_PRESETS[cfg.camPreset];
+      STATE.camPreset = cfg.camPreset;
+      STATE.targetAz = p.az;
+      STATE.targetEl = p.el;
+      STATE.targetDist = p.dist;
+    }
+  };
+
+  window.disposeTkdTrainer = function() {
+    disposed = true;
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    window.removeEventListener("resize", resize);
+    try {
+      const ext = gl.getExtension("WEBGL_lose_context");
+      if (ext) ext.loseContext();
+    } catch (_) {}
+  };
+
+  rafId = requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

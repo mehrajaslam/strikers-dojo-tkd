@@ -1,0 +1,6 @@
+{
+  "name": "Strikers Dojo Tkd",
+  "description": "Taekwondo at-home training app with white-to-black belt day plans, animated 3D-style technique trainer, rep counter, exercise library, and secure cloud progress sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

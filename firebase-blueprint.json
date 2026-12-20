@@ -1,0 +1,193 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private training profile, active belt, streak, and audio preferences for a Taekwondo athlete.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID owning this profile."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Athlete display name (1 to 60 characters)."
+        },
+        "activeBeltId": {
+          "type": "string",
+          "enum": ["white", "yellow", "green", "blue", "red", "black"],
+          "description": "Currently selected belt curriculum ID."
+        },
+        "dailyGoalMinutes": {
+          "type": "integer",
+          "description": "Daily training goal in minutes (5 to 180)."
+        },
+        "streakDays": {
+          "type": "integer",
+          "description": "Consecutive training days streak."
+        },
+        "totalMinutesTrained": {
+          "type": "integer",
+          "description": "Cumulative training minutes recorded."
+        },
+        "totalExercisesCompleted": {
+          "type": "integer",
+          "description": "Cumulative exercises completed across belts."
+        },
+        "voiceCoachEnabled": {
+          "type": "boolean",
+          "description": "Whether on-device TTS voice cues are enabled during workouts."
+        },
+        "soundCuesEnabled": {
+          "type": "boolean",
+          "description": "Whether rep chime audio cues are enabled during workouts."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated on every profile mutation."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "activeBeltId",
+        "dailyGoalMinutes",
+        "streakDays",
+        "totalMinutesTrained",
+        "totalExercisesCompleted",
+        "voiceCoachEnabled",
+        "soundCuesEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DayProgress": {
+      "title": "DayProgress",
+      "description": "Progress record for a specific belt and training day.",
+      "type": "object",
+      "properties": {
+        "beltId": {
+          "type": "string",
+          "enum": ["white", "yellow", "green", "blue", "red", "black"],
+          "description": "Belt curriculum ID."
+        },
+        "dayNumber": {
+          "type": "integer",
+          "description": "Day number within the belt plan (1 to 30)."
+        },
+        "completedCount": {
+          "type": "integer",
+          "description": "Number of completed exercises for this day."
+        },
+        "totalExercises": {
+          "type": "integer",
+          "description": "Total number of exercises scheduled for this day."
+        },
+        "progressPercent": {
+          "type": "integer",
+          "description": "Percentage complete (0 to 100)."
+        },
+        "elapsedSeconds": {
+          "type": "integer",
+          "description": "Total seconds trained on this day."
+        },
+        "lastExerciseIndex": {
+          "type": "integer",
+          "description": "Zero-based index of the last active exercise for resume."
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional server timestamp set when progress reaches 100%."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest update."
+        }
+      },
+      "required": [
+        "beltId",
+        "dayNumber",
+        "completedCount",
+        "totalExercises",
+        "progressPercent",
+        "elapsedSeconds",
+        "lastExerciseIndex",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkoutLog": {
+      "title": "WorkoutLog",
+      "description": "Immutable log entry for a completed training session or library technique drill.",
+      "type": "object",
+      "properties": {
+        "beltId": {
+          "type": "string",
+          "enum": ["white", "yellow", "green", "blue", "red", "black"],
+          "description": "Belt ID associated with the workout session."
+        },
+        "dayNumber": {
+          "type": "integer",
+          "description": "Day number (0 when launched from the single-technique library)."
+        },
+        "sessionTitle": {
+          "type": "string",
+          "description": "Human-readable workout or technique title."
+        },
+        "durationSeconds": {
+          "type": "integer",
+          "description": "Elapsed duration in seconds."
+        },
+        "exercisesCompleted": {
+          "type": "integer",
+          "description": "Count of exercises completed in this session."
+        },
+        "repsCompleted": {
+          "type": "integer",
+          "description": "Total repetitions completed in this session."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "beltId",
+        "dayNumber",
+        "sessionTitle",
+        "durationSeconds",
+        "exercisesCompleted",
+        "repsCompleted",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private athlete training profile keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/dayProgress/{progressId}": {
+      "schema": { "$ref": "#/entities/DayProgress" },
+      "description": "Per-belt, per-day workout progress documents scoped to the owning user."
+    },
+    "/users/{userId}/workoutLogs/{logId}": {
+      "schema": { "$ref": "#/entities/WorkoutLog" },
+      "description": "Append-only training history logs scoped to the owning user."
+    }
+  }
+}

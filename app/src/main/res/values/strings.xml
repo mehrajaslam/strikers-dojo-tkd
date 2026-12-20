@@ -1,0 +1,33 @@
+<resources>
+    <string name="app_name">Strikers Dojo Tkd</string>
+    <string name="brand_header">STRIKERS DOJO TKD</string>
+    <string name="auth_headline">Train Like a Black Belt at Home</string>
+    <string name="auth_subtitle">Step-by-step White to Black Belt plans, animated martial arts coach, and secure cloud progress sync.</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="signing_in">Connecting to Dojang…</string>
+    <string name="nav_programs">Programs</string>
+    <string name="nav_exercises">Exercises</string>
+    <string name="nav_progress">Progress</string>
+    <string name="nav_settings">Settings</string>
+    <string name="beginner_programs">Beginner Programs</string>
+    <string name="advanced_programs">Advanced Programs</string>
+    <string name="start_workout">Start Workout</string>
+    <string name="resume_workout">Resume</string>
+    <string name="no_equipment_badge">No Equipment Needed</string>
+    <string name="premium_title">Strikers Dojo Pro</string>
+    <string name="premium_subtitle">Full White-to-Black curriculum, HD 3D-style technique guides, and zero distractions.</string>
+    <string name="play_billing_notice">Google Play Billing is not active in this preview build. All belt training plans and animated exercises are unlocked for you to explore.</string>
+    <string name="sign_out">Sign Out</string>
+    <string name="daily_goal_label">Daily Training Goal</string>
+    <string name="voice_coach_label">Voice Coach Cues</string>
+    <string name="sound_cues_label">Rep Chime Audio</string>
+    <string name="haptics_label">Impact Haptics</string>
+    <string name="reset_day_confirm">Reset progress for this day?</string>
+    <string name="search_exercises_hint">Search kicks, punches, blocks…</string>
+    <string name="empty_exercises_title">No matching techniques</string>
+    <string name="empty_exercises_body">Try clearing your search or switching category and side filters.</string>
+    <string name="empty_logs_title">No completed sessions yet</string>
+    <string name="empty_logs_body">Finish a day workout or single technique drill to save it to your training history.</string>
+    <string name="retry">Retry</string>
+    <string name="error_generic">Unable to load training data. Please check your connection and retry.</string>
+</resources>

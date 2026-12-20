@@ -1,0 +1,162 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidBeltId(beltId) {
+      return beltId is string && beltId in ['white', 'yellow', 'green', 'blue', 'red', 'black'];
+    }
+
+    // --- Schema Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             isValidBeltId(data.activeBeltId) &&
+             data.dailyGoalMinutes is int && data.dailyGoalMinutes >= 5 && data.dailyGoalMinutes <= 180 &&
+             data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 3650 &&
+             data.totalMinutesTrained is int && data.totalMinutesTrained >= 0 && data.totalMinutesTrained <= 500000 &&
+             data.totalExercisesCompleted is int && data.totalExercisesCompleted >= 0 && data.totalExercisesCompleted <= 1000000 &&
+             data.voiceCoachEnabled is bool &&
+             data.soundCuesEnabled is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDayProgress(data) {
+      return isValidBeltId(data.beltId) &&
+             data.dayNumber is int && data.dayNumber >= 1 && data.dayNumber <= 30 &&
+             data.completedCount is int && data.completedCount >= 0 && data.completedCount <= 60 &&
+             data.totalExercises is int && data.totalExercises >= 1 && data.totalExercises <= 60 &&
+             data.completedCount <= data.totalExercises &&
+             data.progressPercent is int && data.progressPercent >= 0 && data.progressPercent <= 100 &&
+             data.elapsedSeconds is int && data.elapsedSeconds >= 0 && data.elapsedSeconds <= 36000 &&
+             data.lastExerciseIndex is int && data.lastExerciseIndex >= 0 && data.lastExerciseIndex <= 60 &&
+             (!('completedAt' in data) || (data.completedAt is timestamp && data.completedAt <= request.time)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidWorkoutLog(data) {
+      return isValidBeltId(data.beltId) &&
+             data.dayNumber is int && data.dayNumber >= 0 && data.dayNumber <= 30 &&
+             data.sessionTitle is string && data.sessionTitle.size() >= 1 && data.sessionTitle.size() <= 80 &&
+             data.durationSeconds is int && data.durationSeconds >= 1 && data.durationSeconds <= 36000 &&
+             data.exercisesCompleted is int && data.exercisesCompleted >= 1 && data.exercisesCompleted <= 100 &&
+             data.repsCompleted is int && data.repsCompleted >= 0 && data.repsCompleted <= 5000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // --- Athlete Profile (Strictly Owner-Only) ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'activeBeltId', 'dailyGoalMinutes',
+                         'streakDays', 'totalMinutesTrained', 'totalExercisesCompleted',
+                         'voiceCoachEnabled', 'soundCuesEnabled', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'activeBeltId', 'dailyGoalMinutes',
+                         'streakDays', 'totalMinutesTrained', 'totalExercisesCompleted',
+                         'voiceCoachEnabled', 'soundCuesEnabled', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'activeBeltId', 'dailyGoalMinutes',
+                         'streakDays', 'totalMinutesTrained', 'totalExercisesCompleted',
+                         'voiceCoachEnabled', 'soundCuesEnabled', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // --- Per-Belt Day Progress Subcollection ---
+      match /dayProgress/{progressId} {
+        allow get: if isOwner(userId) && isValidId(progressId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(progressId) &&
+                         incoming().keys().hasAll([
+                           'beltId', 'dayNumber', 'completedCount', 'totalExercises',
+                           'progressPercent', 'elapsedSeconds', 'lastExerciseIndex',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'beltId', 'dayNumber', 'completedCount', 'totalExercises',
+                           'progressPercent', 'elapsedSeconds', 'lastExerciseIndex',
+                           'completedAt', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidDayProgress(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(progressId) &&
+                         isValidDayProgress(incoming()) &&
+                         incoming().beltId == existing().beltId &&
+                         incoming().dayNumber == existing().dayNumber &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'completedCount', 'totalExercises', 'progressPercent',
+                           'elapsedSeconds', 'lastExerciseIndex', 'completedAt', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(progressId);
+      }
+
+      // --- Append-Only Workout Session Logs Subcollection ---
+      match /workoutLogs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(logId) &&
+                         incoming().keys().hasAll([
+                           'beltId', 'dayNumber', 'sessionTitle',
+                           'durationSeconds', 'exercisesCompleted', 'repsCompleted', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'beltId', 'dayNumber', 'sessionTitle',
+                           'durationSeconds', 'exercisesCompleted', 'repsCompleted', 'createdAt'
+                         ]) &&
+                         isValidWorkoutLog(incoming());
+
+        // Workout logs are immutable historical records
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(logId);
+      }
+    }
+  }
+}
