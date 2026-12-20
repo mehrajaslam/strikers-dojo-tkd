@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0B1528" />
+  <meta name="description" content="Strikers Dojo Tkd — Interactive 3D Taekwondo Body Target Map, WT Sparring & Heavy Bag Round Timer, Strike Power Meter, and Korean Command Studio." />
+  <title>Strikers Dojo Tkd — Web Trainer</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Brand Header -->
+    <header class="top-header">
+      <div class="brand">
+        <div class="taegeuk-badge" aria-hidden="true"></div>
+        <div>
+          <h1>STRIKERS DOJO <span class="accent-gold">TKD</span></h1>
+          <p class="subtitle">World Taekwondo Training Suite · Web Edition</p>
+        </div>
+      </div>
+      <div class="header-badges">
+        <span class="pill pill-emerald">● LIVE WEB APP</span>
+        <a href="#deploy-info" class="pill pill-cobalt">Android + Netlify</a>
+      </div>
+    </header>
+
+    <!-- Primary Tab Navigation -->
+    <nav class="tab-nav" role="tablist" aria-label="Training Modules">
+      <button class="tab-btn active" data-tab="target-map" role="tab" aria-selected="true">🎯 3D Target Map</button>
+      <button class="tab-btn" data-tab="sparring" role="tab" aria-selected="false">⏱️ Sparring Timer</button>
+      <button class="tab-btn" data-tab="power-meter" role="tab" aria-selected="false">⚡ Power Meter</button>
+      <button class="tab-btn" data-tab="korean" role="tab" aria-selected="false">🇰🇷 Korean Studio</button>
+      <button class="tab-btn" data-tab="belts" role="tab" aria-selected="false">🥋 Belt Roadmap</button>
+    </nav>
+
+    <!-- TAB 1: Interactive 3D Body Target Map -->
+    <section id="tab-target-map" class="tab-panel active">
+      <div class="panel-header">
+        <div>
+          <h2>3D Anatomical Body Target Map</h2>
+          <p class="muted">Drag to orbit 360°, tap any pulsing zone, or switch Hogu armor overlays.</p>
+        </div>
+        <div class="btn-row">
+          <button id="btn-autorotate" class="chip-btn">Auto-Rotate</button>
+          <button id="btn-hogu-toggle" class="chip-btn active-cobalt">Blue Hogu</button>
+        </div>
+      </div>
+
+      <div class="filter-row" id="zone-filters">
+        <button class="filter-chip active" data-filter="ALL">All Zones (12)</button>
+        <button class="filter-chip" data-filter="SCORING">● WT Scoring</button>
+        <button class="filter-chip" data-filter="VULNERABILITY">● Vulnerability</button>
+        <button class="filter-chip" data-filter="CAUTION">● Illegal / Avoid</button>
+      </div>
+
+      <div class="target-grid">
+        <div class="card canvas-card">
+          <div class="canvas-overlay-top">
+            <span id="yaw-readout" class="hud-pill">FRONT · 0°</span>
+            <span class="hud-pill subtle">Drag to orbit · Tap zone</span>
+          </div>
+          <canvas id="target-canvas" width="680" height="520" aria-label="Interactive 3D Taekwondo Body Target Map"></canvas>
+          <div class="canvas-overlay-bottom">
+            <span id="selected-zone-pill" class="hud-pill zone-pill">Solar Plexus · +2 / +4 Spin</span>
+          </div>
+          <div class="camera-bar">
+            <div class="btn-row">
+              <button class="cam-btn active" data-yaw="0">Front</button>
+              <button class="cam-btn" data-yaw="-90">Left</button>
+              <button class="cam-btn" data-yaw="90">Right</button>
+              <button class="cam-btn" data-yaw="180">Back</button>
+            </div>
+            <div class="btn-row">
+              <button id="btn-zoom-out" class="icon-btn" aria-label="Zoom out">−</button>
+              <button id="btn-zoom-in" class="icon-btn" aria-label="Zoom in">+</button>
+            </div>
+          </div>
+        </div>
+
+        <aside class="card inspector-card" id="zone-inspector">
+          <div class="inspector-top">
+            <span id="insp-type-badge" class="badge badge-cobalt">WT SCORING</span>
+            <span id="insp-points" class="mono points-badge">+2 / +4 Spin</span>
+          </div>
+          <h3 id="insp-name">Solar Plexus (Center Hogu)</h3>
+          <p id="insp-korean" class="korean-sub">Myeongchi / Momtong</p>
+          <div class="info-box">
+            <span class="info-label">BIOMECHANICAL WINDOW</span>
+            <p id="insp-note"></p>
+          </div>
+          <div class="info-box success-box" id="insp-tip-box">
+            <span class="info-label">CORNER TACTICS CUE</span>
+            <p id="insp-tip"></p>
+          </div>
+          <div class="info-box">
+            <span class="info-label">QUICK-SELECT TARGETS</span>
+            <div id="zone-quick-list" class="quick-pills"></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- TAB 2: WT Sparring & Heavy Bag Timer -->
+    <section id="tab-sparring" class="tab-panel">
+      <div class="panel-header">
+        <div>
+          <h2>WT Sparring &amp; Heavy Bag Timer</h2>
+          <p class="muted">Synthesized brass round bells, 10s wooden clapper, and voice-guided countdowns.</p>
+        </div>
+        <div class="btn-row">
+          <button id="btn-audio-toggle" class="chip-btn active-cobalt">🔊 Bells &amp; Voice ON</button>
+        </div>
+      </div>
+
+      <div class="preset-row" id="timer-presets"></div>
+
+      <div class="sparring-grid">
+        <div class="card timer-hero">
+          <div class="timer-top-row">
+            <span id="timer-round-badge" class="badge badge-cobalt">ROUND 1 / 3</span>
+            <span id="timer-phase-badge" class="badge badge-gold">READY</span>
+          </div>
+          <div class="timer-ring-wrap">
+            <svg viewBox="0 0 220 220" class="timer-svg">
+              <circle cx="110" cy="110" r="94" class="ring-track"></circle>
+              <circle id="timer-ring-progress" cx="110" cy="110" r="94" class="ring-progress"></circle>
+            </svg>
+            <div class="timer-center">
+              <div id="timer-clock" class="mono clock-digits">02:00</div>
+              <div id="timer-cue-text" class="muted small">Brass bell &amp; voice ready</div>
+            </div>
+          </div>
+          <div class="btn-row center">
+            <button id="btn-timer-start" class="primary-btn">▶ Start Round</button>
+            <button id="btn-timer-reset" class="secondary-btn">↺ Reset</button>
+            <button id="btn-test-bell" class="secondary-btn">🔔 Bell</button>
+          </div>
+        </div>
+
+        <div class="card scoreboard-card">
+          <h3>Live WT Scoreboard</h3>
+          <div class="score-columns">
+            <div class="fighter-col blue-col">
+              <span class="fighter-label">CHONG (BLUE)</span>
+              <div id="blue-score" class="mono big-score">0</div>
+              <div class="penalty-line">Gam-jeom: <span id="blue-gj">0</span></div>
+              <div class="score-btns">
+                <button data-score="blue:1">+1 Punch</button>
+                <button data-score="blue:2">+2 Body</button>
+                <button data-score="blue:3">+3 Head</button>
+                <button data-score="blue:4">+4 Spin</button>
+                <button data-gj="blue" class="gj-btn">−1 GJ</button>
+              </div>
+            </div>
+            <div class="fighter-col red-col">
+              <span class="fighter-label">HONG (RED)</span>
+              <div id="red-score" class="mono big-score">0</div>
+              <div class="penalty-line">Gam-jeom: <span id="red-gj">0</span></div>
+              <div class="score-btns">
+                <button data-score="red:1">+1 Punch</button>
+                <button data-score="red:2">+2 Body</button>
+                <button data-score="red:3">+3 Head</button>
+                <button data-score="red:4">+4 Spin</button>
+                <button data-gj="red" class="gj-btn">−1 GJ</button>
+              </div>
+            </div>
+          </div>
+          <button id="btn-undo-score" class="secondary-btn full-w">↶ Undo Last Score</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: Accelerometer Strike Power Meter (Mobile Web DeviceMotion) -->
+    <section id="tab-power-meter" class="tab-panel">
+      <div class="panel-header">
+        <div>
+          <h2>Strike Power &amp; Speed Meter</h2>
+          <p class="muted">Real phone accelerometer telemetry via browser DeviceMotion (HTTPS on mobile).</p>
+        </div>
+        <button id="btn-sensor-arm" class="primary-btn">Enable Live Sensor</button>
+      </div>
+
+      <div class="card sensor-banner">
+        <span id="sensor-status" class="mono">STANDBY · Tap “Enable Live Sensor” on a phone with accelerometer</span>
+        <div class="btn-row">
+          <button class="chip-btn active-cobalt mount-btn" data-thresh="1.45" data-scale="11.5">Heavy Bag</button>
+          <button class="chip-btn mount-btn" data-thresh="1.85" data-scale="12.5">Waist / Pocket</button>
+          <button class="chip-btn mount-btn" data-thresh="2.10" data-scale="14.0">Hand Snap</button>
+        </div>
+      </div>
+
+      <div class="power-grid">
+        <div class="card gauge-card">
+          <canvas id="gauge-canvas" width="420" height="250" aria-label="Live strike power gauge"></canvas>
+          <div class="gauge-readout">
+            <span id="power-big" class="mono">0.0</span>
+            <span id="power-sub" class="muted small">LIVE SENSOR G-FORCE</span>
+            <span id="power-tier" class="badge badge-cobalt">READY</span>
+          </div>
+          <canvas id="wave-canvas" width="420" height="80" class="wave-canvas" aria-label="Live G-force waveform"></canvas>
+        </div>
+
+        <div class="card stats-card">
+          <h3>Session Telemetry</h3>
+          <div class="kpi-grid">
+            <div class="kpi-tile"><span>PEAK G</span><strong id="kpi-peak-g" class="mono">0.0G</strong></div>
+            <div class="kpi-tile"><span>PEAK SPEED</span><strong id="kpi-peak-spd" class="mono">0 km/h</strong></div>
+            <div class="kpi-tile"><span>STRIKES</span><strong id="kpi-strikes" class="mono">0</strong></div>
+            <div class="kpi-tile"><span>BEST SCORE</span><strong id="kpi-best-score" class="mono">0</strong></div>
+          </div>
+          <button id="btn-power-reset" class="secondary-btn full-w">↺ Reset Session</button>
+          <div class="strike-feed" id="strike-feed">
+            <p class="muted small">Strap your phone securely to the heavy bag strap on HTTPS mobile to measure live impact peaks and snap velocity.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: Korean Command Studio -->
+    <section id="tab-korean" class="tab-panel">
+      <div class="panel-header">
+        <div>
+          <h2>Korean Command Studio</h2>
+          <p class="muted">Tap a flashcard to flip, hear pronunciation, and mark mastered terms (saved locally).</p>
+        </div>
+        <span id="korean-progress" class="badge badge-gold">0 / 16 Mastered</span>
+      </div>
+      <div class="flashcard-grid" id="korean-grid"></div>
+    </section>
+
+    <!-- TAB 5: Belt Roadmap -->
+    <section id="tab-belts" class="tab-panel">
+      <div class="panel-header">
+        <div>
+          <h2>Taekwondo Belt Progression Roadmap</h2>
+          <p class="muted">Complete structured curriculum from White Belt foundations to Black Belt mastery.</p>
+        </div>
+      </div>
+      <div class="belt-list" id="belt-list"></div>
+    </section>
+
+    <!-- Deploy / Platform Notice Footer -->
+    <footer id="deploy-info" class="card deploy-footer">
+      <div>
+        <h3>Dual-Target Repository: Android App + Netlify Web Edition</h3>
+        <p class="muted">
+          The root repository contains the full native <strong>Android Kotlin / Jetpack Compose app</strong> (with offline MediaPlayer bells, Gemini AI Corner Tactics, PDF export, haptics, and native SensorManager accelerometer). Because Netlify hosts web apps rather than Android APKs, <code>netlify.toml</code> automatically publishes <code>netlify-site/</code> directly from GitHub with zero build command required.
+        </p>
+      </div>
+      <div class="deploy-steps mono">
+        <div>1. Push repo to GitHub</div>
+        <div>2. Import repo in Netlify</div>
+        <div>3. Auto-deploys <code>netlify-site/</code></div>
+      </div>
+    </footer>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
